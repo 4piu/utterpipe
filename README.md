@@ -12,6 +12,8 @@ This repository contains:
   implementation and conformance path.
 - [Provider specification template](docs/PROVIDER-SPEC-TEMPLATE.md) defines the
   decisions every provider repository must make explicitly.
+- [Distribution and wrapper design](docs/DISTRIBUTION.md) records how standalone
+  hosts and providers fit into future editor and MCP-registry packaging.
 - the `utterpipe` Rust library, with framing, strict envelopes and shared wire
   types, PCM16 WAV validation, host synthesis sequencing, and fake-store
   primitives;
@@ -32,6 +34,13 @@ still requires clearance before a public release.
 
 No compatibility promise applies before Protocol v1 is marked accepted.
 
+## Install developer tools
+
+Normal Agent Speak users do not need this repository or its installer. These
+scripts install `utterpipe-conformance` and `utterpipe-fake` for provider and
+host development; they do not install a TTS engine, voice, or Agent Speak
+runtime dependency.
+
 Tagged releases package `utterpipe-conformance` and `utterpipe-fake` for each
 supported desktop target together with checksums, corresponding source, and a
 CycloneDX SBOM. Release artifacts are unsigned unless their release notes state
@@ -46,6 +55,11 @@ curl -fsSL https://raw.githubusercontent.com/4piu/utterpipe/main/install.sh | sh
 ```powershell
 irm https://raw.githubusercontent.com/4piu/utterpipe/main/install.ps1 | iex
 ```
+
+The same one-line command handles initial installation, reinstallation, and
+updates. Run it again to verify and replace the executables with the current
+latest release. Stop running instances first, especially on Windows where an
+active executable may be locked.
 
 Remove the executables with:
 
