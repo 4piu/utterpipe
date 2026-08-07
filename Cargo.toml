@@ -5,6 +5,8 @@ edition = "2024"
 rust-version = "1.88"
 license = "Apache-2.0"
 description = "Wire types, framing, and conformance tools for the UtterPipe TTS provider protocol"
+repository = "https://github.com/4piu/utterpipe"
+homepage = "https://github.com/4piu/utterpipe"
 
 [dependencies]
 clap = { version = "4.5.45", features = ["derive"] }

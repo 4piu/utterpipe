@@ -30,6 +30,11 @@ still requires clearance before a public release.
 
 No compatibility promise applies before Protocol v1 is marked accepted.
 
+Tagged releases package `utterpipe-conformance` and `utterpipe-fake` for each
+supported desktop target together with checksums, corresponding source, and a
+CycloneDX SBOM. Release artifacts are unsigned unless their release notes state
+otherwise.
+
 ## Build and test
 
 Rust 1.88 or newer is required.
