@@ -81,8 +81,7 @@ jobs:
           "$bin/utterpipe-conformance" \
             --provider "$bin/utterpipe-fake" \
             --expected-provider fake \
-            --model-id fake \
-            --voice-id default \
+            --provider-options-json '{}' \
             --delivery both
 
       - uses: actions/upload-artifact@v7
@@ -145,8 +144,7 @@ jobs:
           & "$bin/utterpipe-conformance.exe" `
             --provider "$bin/utterpipe-fake.exe" `
             --expected-provider fake `
-            --model-id fake `
-            --voice-id default `
+            --provider-options-json '{}' `
             --delivery both
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 

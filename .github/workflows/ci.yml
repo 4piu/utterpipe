@@ -49,6 +49,5 @@ jobs:
           "target/debug/utterpipe-conformance$suffix" \
             --provider "target/debug/utterpipe-fake$suffix" \
             --expected-provider fake \
-            --model-id fake \
-            --voice-id default \
+            --provider-options-json '{}' \
             --delivery both
