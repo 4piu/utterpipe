@@ -7,9 +7,9 @@ not load provider code into a host process.
 
 This repository contains:
 
-- [Protocol v2](docs/SPEC.md) defines the normative process and wire contract.
-- [Withdrawn Protocol v1](docs/SPEC-v1-WITHDRAWN.md) is retained only for
-  historical review; do not implement or ship it.
+- [Protocol v1](docs/SPEC.md) defines the normative process and wire contract.
+- [Protocol design rationale](docs/DESIGN.md) records the settled host/provider
+  boundaries behind the contract.
 - [Build your first provider](docs/PROVIDER-GUIDE.md) gives the shortest
   implementation and conformance path.
 - [Provider specification template](docs/PROVIDER-SPEC-TEMPLATE.md) defines the
@@ -31,13 +31,11 @@ configuration, MCP, playback-device, or repository assumptions.
 
 ## Status
 
-Protocol v1 and the v0.1.0 binaries were withdrawn after review found that the
-wire contract incorrectly privileged model and voice selection. Protocol v2
-removes those fields, adds fixed and per-utterance provider options, and makes
-catalogs generic. The shared Rust types, deterministic fake provider, schema
-profile validator, and smoke-conformance runner implement v2. Other provider and
-host repositories are being updated separately; the current main branch is not
-yet a v2 release candidate.
+Protocol v1 is implemented by the shared Rust types, deterministic fake
+provider, schema-profile validator, and smoke-conformance runner in this
+repository. Agent Speak and the first-party providers use the same contract.
+Model, voice, and other engine-specific settings remain opaque provider options;
+catalogs and managed assets are generic provider-declared resources.
 
 The specification and permissive first-party code use Apache-2.0; individual
 provider repositories may require different licenses.
@@ -49,12 +47,12 @@ scripts install `utterpipe-conformance` and `utterpipe-fake` for provider and
 host development; they do not install a TTS engine, voice, or Agent Speak
 runtime dependency.
 
-Future v0.2.x releases will package `utterpipe-conformance` and
+Tagged releases package `utterpipe-conformance` and
 `utterpipe-fake` for each supported desktop target together with checksums,
 corresponding source, and a CycloneDX SBOM. Release artifacts are unsigned
 unless their release notes state otherwise.
 
-After a v2 release is published, install it with the repository scripts:
+Install the latest release with the repository scripts:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/4piu/utterpipe/main/install.sh | sh
@@ -65,10 +63,8 @@ irm https://raw.githubusercontent.com/4piu/utterpipe/main/install.ps1 | iex
 ```
 
 The same one-line command handles initial installation, reinstallation, and
-updates. Until v0.2.x exists, the scripts intentionally find no current stable
-release rather than install withdrawn v0.1.0 binaries. Stop running instances
-before an update, especially on Windows where an active executable may be
-locked.
+updates. Stop running instances before an update, especially on Windows where
+an active executable may be locked.
 
 Remove the executables with:
 
@@ -104,7 +100,7 @@ reserved for frames in that mode.
 
 ## Smoke conformance
 
-The checked-in v2 runner accepts provider options as one JSON object and
+The checked-in v1 runner accepts provider options as one JSON object and
 negotiates exact delivery/format pairs:
 
 ```console
@@ -116,12 +112,12 @@ target/debug/utterpipe-conformance \
   --delivery both
 ```
 
-V2 requires at least one complete delivery pair but no mandatory codec.
+V1 requires at least one complete delivery pair but no mandatory codec.
 Incremental is advertised only for genuine early output. Encoded bytes remain
 untouched by a relay provider and are validated and decoded by the consuming
 host.
 
-The smoke runner verifies direct spawning, the v2 handshake, schema digest and
+The smoke runner verifies direct spawning, the v1 handshake, schema digest and
 exact-pair negotiation, bounded synthesis and audio sequencing, and clean
 shutdown. The repository tests additionally cover generic management, atomic
 activation, shared runtime leases, cancellation, malformed control input, and

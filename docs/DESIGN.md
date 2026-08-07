@@ -1,10 +1,10 @@
-# UtterPipe Protocol v2 Design Direction
+# UtterPipe Protocol Design Rationale
 
-Status: accepted companion rationale; Protocol v2 is normative
+Status: accepted companion rationale; Protocol v1 is normative
 
-This note records the decisions that motivated withdrawing the initial v1
-release and the host-policy reasoning around them. The completed
-[v2 specification](SPEC.md) is authoritative for wire behavior.
+This note records the settled host-policy and provider-boundary decisions behind
+the protocol. The completed [v1 specification](SPEC.md) is authoritative for
+wire behavior.
 
 ## Configuration boundary
 
@@ -18,9 +18,9 @@ The intended Agent Speak shape is:
 ```toml
 [tts]
 enabled = true
-provider = "utterpipe-openai-http"
+backend = "utterpipe-openai-http"
 maximum_characters = 500
-agent_controlled_options = ["instructions", "speed"]
+agent_utterance_options = ["instructions", "speed"]
 
 [tts.provider_options]
 base_url = "https://api.openai.com/v1"
@@ -31,8 +31,8 @@ speed = 1.0
 instructions = "Speak clearly."
 ```
 
-`tts.provider` replaces `tts.backend` and selects either the internal system
-provider or an independently installed `utterpipe-*` executable.
+`tts.backend` selects either an internal system backend or an independently
+installed `utterpipe-*` executable.
 `tts.provider_options` is one opaque provider-owned object. Agent Speak
 transports it without assigning semantics to keys such as `model`, `voice`,
 `speed`, `pitch`, `threads`, endpoint, credential, or an engine-native format.
@@ -59,7 +59,7 @@ selection object. A synthesis request may transport an `utterance_options`
 object. An omitted key uses the initialized provider default. A supplied
 top-level value atomically replaces that option for only the current utterance;
 there is no recursive merge. Null is not a deletion mechanism and is excluded
-from the v2 utterance-option schema profile. A key appearing in both schemas
+from the v1 utterance-option schema profile. A key appearing in both schemas
 must retain the same type, units, and semantics.
 
 Options that require provider reinitialization appear only in the provider
@@ -95,7 +95,7 @@ billing, or other side effects.
 
 ## Agent-controlled options
 
-`tts.agent_controlled_options` is a simple allowlist of top-level property names
+`tts.agent_utterance_options` is a simple allowlist of top-level property names
 from the provider's resolved utterance-options schema. A grant covers the full
 current property subtree, type, range, and enumeration advertised by the
 installed provider. Per-user range narrowing is deferred; an option should not
@@ -124,10 +124,10 @@ an existing agent-visible option is a provider SemVer-major change and should be
 reviewed like any other native provider update. Within one live `serve` run the
 startup schema is frozen, so a crash restart cannot silently widen authority.
 
-The protocol calls these values `utterance_options`, not
-`agent_controlled_options`, because UtterPipe hosts need not be agent-facing.
-Agent authority is an Agent Speak policy layered over the host-neutral wire
-contract.
+The protocol calls per-request values `utterance_options`; the
+`agent_utterance_options` configuration key is only Agent Speak's allowlist.
+Other UtterPipe hosts need not be agent-facing. Agent authority is an Agent
+Speak policy layered over the host-neutral wire contract.
 
 Endpoint authority, credentials, arbitrary headers, proxy or TLS policy,
 filesystem paths, downloads, installation, removal, and license acceptance
@@ -159,12 +159,10 @@ initialization uses a separate provider-advertised partial schema for the exact
 bootstrap problem where a catalog is needed to complete configuration. It does
 not negotiate audio because management methods emit no audio.
 
-## Transport cleanup included in v2
+## Transport design
 
-Protocol major 2 keeps the existing `UTP1` framing major so version negotiation
-can occur in `protocol.hello`; it does not imply v1 compatibility code in a
-provider or host. A multi-version provider selects the first offered major it
-supports.
+Protocol major 1 uses `UTP1` framing. A future multi-version provider selects
+the first offered major it supports.
 
 Hello advertises exact `(delivery_mode, audio_format)` pairs instead of two
 independent lists. Runtime initialization offers an ordered list of exact pairs
@@ -173,15 +171,3 @@ least one complete pair, but no particular codec is mandatory; this lets a
 compressed-audio relay remain small. Incremental delivery retains its current
 meaning and its one-megabyte frame allocation bound is enforced before reading
 the payload.
-
-## Protocol and release consequence
-
-The published v1 contract incorrectly required nonempty model and voice
-selection fields in every runtime session. The v1 releases are withdrawn and
-must not be silently replaced at their existing tags.
-
-The corrected contract uses protocol major 2 and removes the separate
-selection object rather than carrying compatibility or migration code. The
-next package releases use a new version. All shared types, conformance tools,
-hosts, providers, provider specifications, examples, and documentation must be
-updated together before the next release.

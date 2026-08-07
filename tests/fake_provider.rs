@@ -81,7 +81,7 @@ impl Harness {
                 "hello",
                 "protocol.hello",
                 json!({
-                    "protocol":"utterpipe.tts","versions":[2],"expected_provider":"fake",
+                    "protocol":"utterpipe.tts","versions":[1],"expected_provider":"fake",
                     "session":session,"utterance_schema_profiles":["utterpipe.utterance-options/1"],
                     "host":{"name":"tests","version":"1.0.0"}
                 }),
@@ -405,7 +405,7 @@ async fn hello_rejects_identity_and_schema_profile_mismatches() {
             "wrong-provider",
             "protocol.hello",
             json!({
-                "protocol":"utterpipe.tts","versions":[2],"expected_provider":"not-fake",
+                "protocol":"utterpipe.tts","versions":[1],"expected_provider":"not-fake",
                 "session":"runtime","utterance_schema_profiles":["utterpipe.utterance-options/1"],
                 "host":{"name":"tests","version":"1.0.0"}
             }),
@@ -422,7 +422,7 @@ async fn hello_rejects_identity_and_schema_profile_mismatches() {
             "wrong-profile",
             "protocol.hello",
             json!({
-                "protocol":"utterpipe.tts","versions":[2],"expected_provider":"fake",
+                "protocol":"utterpipe.tts","versions":[1],"expected_provider":"fake",
                 "session":"runtime","utterance_schema_profiles":["future/profile"],
                 "host":{"name":"tests","version":"1.0.0"}
             }),

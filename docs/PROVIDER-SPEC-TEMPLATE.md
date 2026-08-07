@@ -4,7 +4,7 @@ Status: draft | accepted | implemented
 Provider slug: `<slug>`
 Executable: `utterpipe-<slug>`
 Provider version: `<initial SemVer>`
-UtterPipe protocol majors: `2`
+UtterPipe protocol majors: `1`
 
 This document is normative for one provider implementation. It supplements the
 [UtterPipe protocol](https://github.com/4piu/utterpipe/blob/main/docs/SPEC.md)
@@ -74,7 +74,7 @@ advertise a capability that is planned but absent.
 ```json
 {
   "protocol": "utterpipe.tts",
-  "version": 2,
+  "version": 1,
   "framing": "UTP1",
   "provider": {
     "slug": "<slug>",

@@ -388,7 +388,7 @@ fn hello(state: &mut State, request: Request) -> Result<Action, FakeProviderErro
             request.id,
             ProtocolError::new(
                 ErrorCode::UNSUPPORTED_PROTOCOL,
-                "protocol major 2 was not offered",
+                "protocol major 1 was not offered",
             ),
         ));
     }

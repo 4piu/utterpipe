@@ -28,7 +28,7 @@ enum Delivery {
 #[command(
     name = "utterpipe-conformance",
     version,
-    about = "Run UtterPipe v2 smoke conformance"
+    about = "Run UtterPipe v1 smoke conformance"
 )]
 struct Cli {
     /// Provider executable to spawn directly.
@@ -73,7 +73,7 @@ async fn execute(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
         run_delivery(&cli, provider_options, DeliveryMode::Incremental).await?;
         println!("PASS incremental delivery");
     }
-    println!("UtterPipe v2 smoke conformance passed");
+    println!("UtterPipe v1 smoke conformance passed");
     Ok(())
 }
 
@@ -204,7 +204,7 @@ async fn run_delivery(
             "hello",
             "protocol.hello",
             json!({
-                "protocol":"utterpipe.tts","versions":[2],"expected_provider":cli.expected_provider,
+                "protocol":"utterpipe.tts","versions":[1],"expected_provider":cli.expected_provider,
                 "session":"runtime","utterance_schema_profiles":[UTTERANCE_SCHEMA_PROFILE],
                 "host":{"name":"utterpipe-conformance","version":env!("CARGO_PKG_VERSION")}
             }),
@@ -309,7 +309,7 @@ fn validate_hello(
     expected_provider: &str,
 ) -> Result<(), Box<dyn std::error::Error>> {
     if hello.protocol != "utterpipe.tts"
-        || hello.version != 2
+        || hello.version != 1
         || hello.framing != "UTP1"
         || hello.provider.slug != expected_provider
         || !valid_slug(&hello.provider.slug)
@@ -319,7 +319,7 @@ fn validate_hello(
             .iter()
             .any(|item| item == Capability::SYNTHESIS)
     {
-        return Err("provider hello violates mandatory v2 identity or capabilities".into());
+        return Err("provider hello violates mandatory v1 identity or capabilities".into());
     }
     if has_duplicates(&hello.capabilities)
         || has_duplicates(&hello.audio_deliveries)

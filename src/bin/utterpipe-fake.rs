@@ -9,7 +9,7 @@ use utterpipe::store::FakeStore;
 #[command(
     name = "utterpipe-fake",
     version,
-    about = "Deterministic UtterPipe v2 provider"
+    about = "Deterministic UtterPipe v1 provider"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -88,7 +88,7 @@ async fn execute(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             fake::run(tokio::io::stdin(), tokio::io::stdout()).await?;
         }
         Command::Info => println!(
-            "slug: {}\nversion: {}\nprotocol: utterpipe.tts/2\ndelivery: complete, incremental",
+            "slug: {}\nversion: {}\nprotocol: utterpipe.tts/1\ndelivery: complete, incremental",
             fake::SLUG,
             fake::VERSION
         ),

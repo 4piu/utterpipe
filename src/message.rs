@@ -1,4 +1,4 @@
-//! Strict v2 control envelopes and shared protocol data types.
+//! Strict v1 control envelopes and shared protocol data types.
 
 use std::fmt;
 

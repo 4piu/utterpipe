@@ -1,4 +1,4 @@
-//! Validation and canonical digests for the v2 utterance-options schema profile.
+//! Validation and canonical digests for the v1 utterance-options schema profile.
 
 use std::collections::HashSet;
 

@@ -7,32 +7,32 @@ by current projects, or plausibly useful to another UtterPipe host. Its purpose
 is to prevent a product idea from being mistaken for a protocol requirement—or
 forgotten until the protocol is difficult to change.
 
-The normative contract remains [Protocol v2](SPEC.md). A row marked as an
+The normative contract remains [Protocol v1](SPEC.md). A row marked as an
 extension is not implemented or promised merely because it appears here.
 
 The initial inventory audited Agent Speak's deferred roadmap, implementation
 and product notes, the third-party TTS decision record, UtterPipe distribution
 design, all three provider specifications, and omissions explicitly stated by
-Protocol v2.
+Protocol v1.
 
 ## Impact labels
 
 | Label | Meaning |
 | --- | --- |
-| **Covered** | Protocol v2 already supports the feature without a wire change |
+| **Covered** | Protocol v1 already supports the feature without a wire change |
 | **Host only** | Agent Speak or another downstream host owns it; UtterPipe must not absorb it |
 | **Provider only** | An engine provider can implement it behind existing options or management |
-| **V2 extension** | A future optional method, capability, field, schema profile, or registered audio pair can add it compatibly |
-| **V3 / separate** | It conflicts with v2 framing, directionality, initialization, or session semantics |
+| **V1 extension** | A future optional method, capability, field, schema profile, or registered audio pair can add it compatibly |
+| **V2 / separate** | It conflicts with v1 framing, directionality, initialization, or session semantics |
 
 The default rule is to implement a feature at the highest owning layer. A
 feature is standardized in UtterPipe only when two or more independent hosts or
 providers need interoperable behavior that opaque provider options cannot
 provide.
 
-## 1. TTS capabilities already covered by v2
+## 1. TTS capabilities already covered by v1
 
-| Feature | V2 mechanism | Notes |
+| Feature | V1 mechanism | Notes |
 | --- | --- | --- |
 | More local or remote TTS engines | Provider executable and `provider_options` | Kokoro, Piper, sherpa-onnx, KittenTTS, Chatterbox, Qwen, CosyVoice, and future engines need provider repositories, not core changes |
 | Engine-specific model, voice, language, style, tone, pitch, speed, seed, sampling, threads, GPU, and sample-rate settings | Fixed provider options | The host transports them without assigning meaning |
@@ -40,20 +40,20 @@ provide.
 | Different controls for different configured models | Schema resolved after runtime initialization | The provider exposes only controls valid for the initialized configuration |
 | Complete and genuinely incremental generation | Exact audio-delivery pairs | Buffering is allowed; post-generation chunking is not incremental generation |
 | Compressed audio for bandwidth-sensitive use | MP3, Ogg Opus, ADTS AAC, and FLAC pairs | A relay provider need not decode; the downstream host owns decoding validation |
-| Additional codecs or containers | Registered audio pair | Adding a pair is a compatible v2 registry/specification update, not a new protocol major |
+| Additional codecs or containers | Registered audio pair | Adding a pair is a compatible v1 registry/specification update, not a new protocol major |
 | Automatic or remote catalog refresh | `catalog.items` with explicit `refresh:true` | Never happens during unattended runtime initialization |
 | Model, voice, language pack, or other selectable catalogs | Generic provider-declared catalogs | `models` and `voices` are ordinary catalog IDs, not protocol concepts |
 | Selecting a catalog item without host knowledge of option keys | User-confirmed `provider_options_patch` | Patch keys are constrained by the catalog descriptor |
 | Model/voice download, update, licenses, integrity, and progress | `prepare.plan` / `prepare.apply` | Update is another newly resolved plan; the provider owns acquisition |
 | Removal, purge, and garbage collection | `remove.plan` / `remove.apply` | Internal opportunistic cache cleanup remains provider-only |
-| Voice reference, lexicon, or another file-based import | Generic `asset.import` kind | V2 passes a user-approved read-only path; byte streaming is a separate future item |
+| Voice reference, lexicon, or another file-based import | Generic `asset.import` kind | V1 passes a user-approved read-only path; byte streaming is a separate future item |
 | Shared assets across hosts and parallel provider processes | Neutral data roots, immutable versions, leases, and locks | One provider process still owns one host session |
 | Warm reusable engine instance | Long-lived runtime process | It lives and dies with the host session and handles sequential utterances |
 | Saving, replaying, routing, resampling, or playing generated audio | Host consumes negotiated bytes | The provider never receives an output device or playback gain |
 | Provider-specific API keys or endpoints | Fixed provider options, with secret properties marked `writeOnly` | Secret persistence and references are host policy; values never become utterance options |
 | Explicit offline operation | Provider specification plus network-free lifecycle rules | Runtime may be remote only when the configured provider documents it |
 | Multiple Agent Speak profiles using the same provider | Separate host/provider processes and shared read-only artifacts | No registration database or shared daemon is required |
-| Parallel synthesis when a host truly needs it | Multiple v2 provider processes | Shared immutable artifacts are safe; one process deliberately remains sequential |
+| Parallel synthesis when a host truly needs it | Multiple v1 provider processes | Shared immutable artifacts are safe; one process deliberately remains sequential |
 
 ## 2. Agent Speak roadmap that does not belong in UtterPipe
 
@@ -66,7 +66,7 @@ or outside TTS entirely.
 | Reconsidering separate MCP tools versus a union tool | Agent Speak MCP API | Provider synthesis is unchanged |
 | Large audio-cue discovery through MCP resources | Agent Speak MCP API | Audio cues are host playback policy, not provider catalogs |
 | Bundled audio cues | Agent Speak packaging | They are ordinary host audio assets |
-| Atomic config hot reload and MCP tool-list notifications | Agent Speak | Restarting a provider and rebuilding the projected tool schema preserves v2 immutability |
+| Atomic config hot reload and MCP tool-list notifications | Agent Speak | Restarting a provider and rebuilding the projected tool schema preserves v1 immutability |
 | Playback status and lifecycle history | Agent Speak playback actor | Provider completion and audible playback completion are intentionally different |
 | Waiting for playback start/completion | Agent Speak MCP API | The provider cannot observe the output device |
 | Cancelling active or queued playback | Agent Speak playback actor | `synthesis.cancel` only stops generation; host cancellation also stops queued/decoded audio |
@@ -75,7 +75,7 @@ or outside TTS entirely.
 | Quiet hours, global mute, and emergency stop | Agent Speak/user controls | These must remain outside agent- or provider-controlled options |
 | Per-task, per-client, or per-agent grants and rate limits | MCP transport and Agent Speak policy | They require trustworthy caller identity unavailable to UtterPipe |
 | Narrower per-user ranges for an allowlisted utterance option | Agent Speak schema projection | The host can project a stricter subtree and validate it before relay; the provider still validates against its wider resolved schema |
-| Binding an agent grant to a provider version or property digest | Agent Speak configuration policy | V2 already supplies identity, SemVer, schema, and digest; the accepted default remains a stateless name allowlist |
+| Binding an agent grant to a provider version or property digest | Agent Speak configuration policy | V1 already supplies identity, SemVer, schema, and digest; the accepted default remains a stateless name allowlist |
 | History retention, rotation, and spoken-text retention | Agent Speak | Providers never own host history |
 | Text content rules for URLs, code, secrets, or multiline output | Agent Speak preflight | The host rejects text before any provider request |
 | Live output-device availability | Agent Speak capabilities | Providers never see device identifiers |
@@ -91,11 +91,11 @@ or outside TTS entirely.
 | MCP registry/MCPB packaging and provider executable installation | Distribution layer | UtterPipe intentionally does not install or register executable code |
 | Provider release index and signed downloads | Wrapper/package manager | Runtime discovery remains stateless |
 | OS keychain or secret-reference support | Agent Speak or another host | The host resolves a reference and sends the in-memory value as a fixed write-only provider option |
-| Multi-provider routing or fallback by language, availability, quality, or cost | Agent Speak or another host | A host may own several configured v2 runtimes; failover after partial audio or a billable request must never be implicit |
+| Multi-provider routing or fallback by language, availability, quality, or cost | Agent Speak or another host | A host may own several configured v1 runtimes; failover after partial audio or a billable request must never be implicit |
 | Mobile push, messaging, and other notification channels | Separate channel adapters | Audio playback remains usable without them |
 | Detecting a terminal blocked for user input | Host/orchestrator integration | It decides when to call Agent Speak, not how speech is synthesized |
 
-## 3. Provider features that fit existing v2 without standardization
+## 3. Provider features that fit existing v1 without standardization
 
 | Feature | Existing mechanism | Standardize only if… |
 | --- | --- | --- |
@@ -111,10 +111,10 @@ or outside TTS entirely.
 | Voice preview | Temporary runtime using a user-confirmed catalog patch | A cheaper non-synthesis preview primitive exists across engines |
 | Artifact backup/export | Provider direct CLI | Generic host-managed export would need new external write authority or a non-audio binary transfer contract |
 
-## 4. Useful candidates for compatible v2 extensions
+## 4. Useful candidates for compatible v1 extensions
 
 These features could benefit multiple hosts or providers. None is required for
-the v2 implementation currently planned. Each can be added compatibly through
+the v1 implementation. Each can be added compatibly through
 the existing unknown-member, optional-method, capability-string, schema-profile,
 or audio-pair rules.
 
@@ -141,34 +141,34 @@ or audio-pair rules.
 | More expressive utterance schemas | Tuples, discriminated unions, or other composition currently forbidden by profile 1 | Negotiate a new `utterpipe.utterance-options/N` profile | A real engine needs it and projection remains mechanically safe |
 | Additional audio formats or PCM sample types | Support a codec/format without transcoding | Register another exact audio delivery pair | A provider and host implementation plus validation rules exist |
 
-### V2 extension rule
+### V1 extension rule
 
 Do not reserve empty fields or speculative capability names. When one of these
 features is selected, define its complete semantics and adversarial tests in one
 compatible specification patch before implementations advertise it. Old peers
 will ignore unknown optional members or decline an unadvertised method/profile.
 
-## 5. Features requiring v3 or a separate protocol
+## 5. Features requiring v2 or a separate protocol
 
-These ideas conflict with an explicit v2 invariant. They should not be smuggled
+These ideas conflict with an explicit v1 invariant. They should not be smuggled
 into opaque options or private frame conventions.
 
-| Feature | Conflicting v2 invariant | Likely future boundary |
+| Feature | Conflicting v1 invariant | Likely future boundary |
 | --- | --- | --- |
-| Streaming text/token input while synthesis is active | Only cancellation and shutdown are accepted alongside active work; synthesis text is one bounded request | V3 request-stream protocol with flow control and commit/abort semantics |
-| Concurrent synthesis in one provider process | Audio frames have no stream/request ID and v2 permits one active synthesis | V3 correlated binary streams and negotiated concurrency/window limits |
-| Batch synthesis returning several independent audio results | One request maps to one uncorrelated audio stream | V3 correlated outputs, or multiple v2 provider processes today |
-| Multiple audio tracks or stems | One selected format and one sequential stream | V3 track descriptors and correlation |
-| Host-to-provider binary upload for voice cloning, large lexicons, or imports | Audio frames are provider-to-host only; control frames are bounded JSON | V3 bidirectional typed binary streams, or v2 read-only paths today |
-| Cross-platform opened-handle transfer | V2 intentionally uses portable stdio and paths | Platform transport extension or V3 capability with fallback |
-| Live provider reconfiguration or schema changes | Initialization occurs exactly once and the resolved utterance schema is immutable | V3 reconfiguration transaction, or restart a v2 process today |
-| Stateful conversation/prosody context changed by each request | V2 utterance options never persist into later requests | V3 explicit context objects with create/reset/expiry semantics |
-| Changing delivery format during one session | One exact pair is selected at initialization | Restart a v2 runtime, or define a V3 per-stream negotiation model |
-| Shared provider daemon with reconnect/multiple unrelated clients | One provider process belongs to one inherited-pipe host session | Separate authenticated daemon protocol; keep a v2 stdio adapter if useful |
-| Remote UtterPipe IPC | V2 has inherited local pipes and no transport authentication | Separate authenticated transport profile or future protocol major |
-| Provider-to-host subrequests, credential refresh, or interactive license prompts | Only the host sends requests; runtime is unattended and non-prompting | Prefer host-managed restart/configuration; otherwise V3 bidirectional RPC |
+| Streaming text/token input while synthesis is active | Only cancellation and shutdown are accepted alongside active work; synthesis text is one bounded request | V2 request-stream protocol with flow control and commit/abort semantics |
+| Concurrent synthesis in one provider process | Audio frames have no stream/request ID and v1 permits one active synthesis | V2 correlated binary streams and negotiated concurrency/window limits |
+| Batch synthesis returning several independent audio results | One request maps to one uncorrelated audio stream | V2 correlated outputs, or multiple v1 provider processes today |
+| Multiple audio tracks or stems | One selected format and one sequential stream | V2 track descriptors and correlation |
+| Host-to-provider binary upload for voice cloning, large lexicons, or imports | Audio frames are provider-to-host only; control frames are bounded JSON | V2 bidirectional typed binary streams, or v1 read-only paths today |
+| Cross-platform opened-handle transfer | V1 intentionally uses portable stdio and paths | Platform transport extension or V2 capability with fallback |
+| Live provider reconfiguration or schema changes | Initialization occurs exactly once and the resolved utterance schema is immutable | V2 reconfiguration transaction, or restart a v1 process today |
+| Stateful conversation/prosody context changed by each request | V1 utterance options never persist into later requests | V2 explicit context objects with create/reset/expiry semantics |
+| Changing delivery format during one session | One exact pair is selected at initialization | Restart a v1 runtime, or define a V2 per-stream negotiation model |
+| Shared provider daemon with reconnect/multiple unrelated clients | One provider process belongs to one inherited-pipe host session | Separate authenticated daemon protocol; keep a v1 stdio adapter if useful |
+| Remote UtterPipe IPC | V1 has inherited local pipes and no transport authentication | Separate authenticated transport profile or future protocol major |
+| Provider-to-host subrequests, credential refresh, or interactive license prompts | Only the host sends requests; runtime is unattended and non-prompting | Prefer host-managed restart/configuration; otherwise V2 bidirectional RPC |
 | Full-duplex speech-to-speech or voice conversion | UtterPipe accepts text and emits audio; it grants no capture authority | A separate media-processing protocol with explicit microphone/input consent |
-| Zero-copy shared memory or GPU-buffer audio | V2 uses portable framed byte streams | Optional platform transport in a future major only after profiling proves need |
+| Zero-copy shared memory or GPU-buffer audio | V1 uses portable framed byte streams | Optional platform transport in a future major only after profiling proves need |
 
 ## 6. Items deliberately outside the project boundary
 
@@ -189,12 +189,12 @@ small wire extension.
 
 Review this register:
 
-1. before declaring Protocol v2 implementation-complete;
+1. before declaring Protocol v1 implementation-complete;
 2. when a second independent host adopts UtterPipe;
 3. when two providers independently need the same opaque option or metadata;
 4. before adding a new schema profile, audio pair, capability, or management
    method; and
-5. before beginning any v3 or remote/daemon design.
+5. before beginning any v2 or remote/daemon design.
 
 At each review, move implemented behavior into the normative specification or
 the owning product documentation. Keep rejected ideas with their rationale so

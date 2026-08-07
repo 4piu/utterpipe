@@ -1,6 +1,6 @@
 # Build your first UtterPipe provider
 
-This is the shortest path to a useful Protocol v2 provider. The
+This is the shortest path to a useful Protocol v1 provider. The
 [protocol specification](SPEC.md) is normative; the
 [provider specification template](PROVIDER-SPEC-TEMPLATE.md) records the
 engine-specific decisions that must not be left implicit.
@@ -16,7 +16,7 @@ file.
 
 A minimal provider handles, in order:
 
-1. `protocol.hello` — negotiate protocol major 2 and
+1. `protocol.hello` — negotiate protocol major 1 and
    `utterpipe.utterance-options/1`;
 2. `session.initialize` — validate complete `provider_options`, limits, and an
    ordered list of exact audio delivery pairs;
@@ -27,8 +27,7 @@ A minimal provider handles, in order:
 
 Keep the protocol reader responsive while engine work runs elsewhere. Return
 `busy` for unrelated work and keep cancellation/shutdown responsive. The
-deterministic `utterpipe-fake` state machine is the reference after its v2
-implementation lands.
+deterministic `utterpipe-fake` state machine is the reference implementation.
 
 ## 3. Advertise only exact audio pairs
 
@@ -71,7 +70,7 @@ and failure path exists.
 
 ## 6. Run conformance
 
-The v2 smoke-conformance CLI uses this shape:
+The v1 smoke-conformance CLI uses this shape:
 
 ```console
 utterpipe-conformance \
@@ -81,7 +80,7 @@ utterpipe-conformance \
   --delivery complete
 ```
 
-The checked-in runner is a baseline, not a complete v2 release gate. Before
+The checked-in runner is a baseline, not a complete v1 release gate. Before
 releasing, also test malformed and duplicate JSON, pre-allocation frame bounds,
 cancellation races, EOF cleanup, repeated sequential synthesis, concurrent
 provider processes sharing assets, generic catalogs and patches, and every

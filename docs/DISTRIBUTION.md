@@ -151,8 +151,8 @@ managed directory so the runtime is not dependent on a registration database.
 
 ## Likely next work
 
-Protocol v2 preserves this packaging model while removing universal model/voice
-configuration. When a graphical distribution becomes concrete:
+Protocol v1 preserves this packaging model while keeping model and voice
+settings provider-owned. When a graphical distribution becomes concrete:
 
 1. define and sign the provider release-index schema;
 2. prototype one platform-specific VS Code extension that registers the

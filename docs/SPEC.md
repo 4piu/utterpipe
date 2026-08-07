@@ -1,8 +1,8 @@
-# UtterPipe TTS Provider Protocol v2
+# UtterPipe TTS Provider Protocol v1
 
-Status: accepted design contract; implementation conformance pending
+Status: implemented
 Protocol identifier: `utterpipe.tts`
-Protocol major: `2`
+Protocol major: `1`
 Framing major: `1`
 Utterance-options schema profile: `utterpipe.utterance-options/1`
 
@@ -18,12 +18,12 @@ define engine-specific details in a separate specification. The key words
 **MUST**, **MUST NOT**, **REQUIRED**, **SHOULD**, **SHOULD NOT**, and **MAY** are
 normative.
 
-Protocol v1 is withdrawn. V2 deliberately has no universal model or voice
-selection fields and no v1 migration messages.
+The protocol deliberately has no universal model or voice selection fields.
+Those and all other engine-specific concepts are provider-owned options.
 
 ## 2. Scope and design boundary
 
-Protocol v2 defines:
+Protocol v1 defines:
 
 - provider identity and protocol-major negotiation;
 - one child process connected through inherited stdin/stdout pipes;
@@ -38,7 +38,7 @@ Protocol v2 defines:
 - generic asset import;
 - storage, errors, shutdown, limits, and conformance behavior.
 
-Protocol v2 does not define:
+Protocol v1 does not define:
 
 - host configuration syntax or agent authorization policy;
 - audio playback, decoding APIs, or output-device selection;
@@ -132,9 +132,9 @@ draining discarded stderr after its retention limit is reached. A runtime
 process stays alive across repeated sequential synthesis until shutdown, stdin
 EOF, or forced termination; it has no idle timeout.
 
-Protocol major 2 continues to use framing major 1 and the `UTP1` magic. This
-allows protocol-major negotiation in `protocol.hello`; it is not v1 protocol
-compatibility.
+Protocol major 1 uses framing major 1 and the `UTP1` magic. The protocol major
+is still negotiated in `protocol.hello` so future majors can retain or replace
+the framing independently.
 
 Every message has a 12-byte header followed by its payload:
 
@@ -283,11 +283,11 @@ Error precedence is:
   "method":"protocol.hello",
   "params":{
     "protocol":"utterpipe.tts",
-    "versions":[2],
+    "versions":[1],
     "expected_provider":"pocket-tts",
     "session":"runtime",
     "utterance_schema_profiles":["utterpipe.utterance-options/1"],
-    "host":{"name":"example-host","version":"0.2.0"}
+    "host":{"name":"example-host","version":"0.1.0"}
   }
 }
 ```
@@ -302,13 +302,13 @@ Successful result:
 ```json
 {
   "protocol":"utterpipe.tts",
-  "version":2,
+  "version":1,
   "framing":"UTP1",
   "provider":{
     "slug":"pocket-tts",
     "name":"Pocket TTS provider",
     "vendor":"UtterPipe contributors",
-    "version":"0.2.0"
+    "version":"0.1.0"
   },
   "capabilities":[
     "synthesis",
@@ -372,7 +372,7 @@ format lists are forbidden because they imply unsupported Cartesian products.
 
 No codec is mandatory. A provider may remain a small compressed-audio relay.
 The host offers only pairs it can consume. Adding another pair within protocol
-major 2 requires registration by this specification; private strings are not
+major 1 requires registration by this specification; private strings are not
 selected by conforming generic hosts.
 
 ### 8.3 Fixed-option schemas
@@ -390,7 +390,7 @@ Hosts may use these schemas for diagnostics or UI but need not implement the
 full dialect. Providers perform authoritative validation.
 
 Secret properties use `writeOnly: true`, have no default or example, and are
-never returned in diagnostics, catalog patches, results, or logs. Protocol v2
+never returned in diagnostics, catalog patches, results, or logs. Protocol v1
 permits a host to transport a secret value inside `provider_options`; secret
 storage and secret references remain host policy.
 
@@ -896,7 +896,7 @@ confused-deputy defense, not a sandbox against the trusted native provider.
 
 Success returns an artifact ID, installed status, and optional provider-options
 patch constrained like a catalog patch. Large byte-stream import may be added by
-a future protocol major; v2 does not add platform-specific handle passing.
+a future protocol major; v1 does not add platform-specific handle passing.
 
 ### 15.5 Progress
 
@@ -980,7 +980,8 @@ Requirements:
 - temporary/download/cache publication is process-unique or content-addressed;
 - archive extraction prevents traversal, link escape, decompression bombs,
   checksum mismatch, and partial publication;
-- operational metadata is versioned and migration is explicit management work;
+- operational metadata is versioned; incompatible schema changes require
+  explicit management work;
 - runtime does not mutate data, except a declared bounded reconstructible cache
   under `cache_dir`.
 
@@ -1000,18 +1001,18 @@ upstream retention and billing policy.
 
 ## 19. Compatibility
 
-Protocol major 2 uses framing major 1. A provider supporting multiple protocol
+Protocol major 1 uses framing major 1. A provider supporting multiple protocol
 majors selects the first host-offered major it implements. Product versions and
 option-schema evolution are independent of the protocol major.
 
-Within major 2, optional capability strings, methods, error codes, registered
+Within major 1, optional capability strings, methods, error codes, registered
 audio pairs, and object members may be added. Receivers ignore unknown optional
 members as section 6 defines. Existing required fields, state transitions,
 schema profile rules, ordering, framing, and semantics do not change. An
 incompatible change requires a new protocol major or schema-profile identifier.
 
-Protocol v2 implementations do not send or accept v1 selection, `model_id`,
-`voice_id`, separate delivery/format lists, or `options_schema_version` fields.
+Protocol v1 has no universal selection, `model_id`, `voice_id`, separate
+delivery/format lists, or `options_schema_version` fields.
 
 ## 20. Host-neutral options and Agent Speak policy
 
@@ -1039,7 +1040,7 @@ schema or speech fails closed.
 
 A conforming provider passes tests for:
 
-- UTP1 framing with `[2]`, mixed ordered version offers, unsupported versions,
+- UTP1 framing with `[1]`, mixed ordered version offers, unsupported versions,
   wrong expected slug, identity, SemVer, and schema-profile negotiation;
 - inspect side-effect freedom and strict runtime/partial-management options;
 - schema bounds, profile keyword allowlist, annotations, canonical digest,
@@ -1080,7 +1081,7 @@ trust, upstream license compliance, or support by a particular host.
 
 ## 22. Accepted project decisions
 
-The v2 review accepted these decisions:
+The protocol design accepts these decisions:
 
 1. The provider executable remains a self-contained, independently installed
    `utterpipe-*` program discovered and managed by host policy.
@@ -1096,5 +1097,5 @@ The v2 review accepted these decisions:
    decoding validation.
 6. Catalogs and artifacts are generic provider-declared resources with opaque
    IDs and user-confirmed configuration patches.
-7. Protocol major 2 keeps UTP1 framing, removes v1 selection without migration
-   code, and ships in new package releases rather than replacing v0.1.0 tags.
+7. Protocol major 1 uses UTP1 framing and keeps product versions independent of
+   protocol and provider-option schema versions.
