@@ -1,6 +1,6 @@
 //! A small cross-process store used by the deterministic fake provider.
 //!
-//! It demonstrates the v1 mutation-lock, atomic activation, and runtime-lease
+//! It demonstrates the v2 mutation-lock, atomic activation, and runtime-lease
 //! requirements without prescribing a provider's metadata schema.
 
 use std::fs::{self, File, OpenOptions};

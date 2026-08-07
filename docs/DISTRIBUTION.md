@@ -18,7 +18,7 @@ VS Code, an MCP client, or a terminal installer
 Agent Speak
     -> discovers and manages an utterpipe-* process
 utterpipe-* provider
-    -> manages its own engine-specific models, voices, and assets
+    -> manages its own engine-specific catalogs and assets
 ```
 
 This preserves the reasons for separating providers:
@@ -29,11 +29,12 @@ This preserves the reasons for separating providers:
 - Engine and model licenses do not become Agent Speak's distribution license.
 - Users install only the providers they want.
 
-The runtime remains discovery-based. `config.toml` selects the backend, model,
-voice, and options. Agent Speak discovers the named provider beside itself or
-on `PATH`; it does not maintain a provider registry. A wrapper may prepend its
-own verified provider directories to the child process's `PATH`, so no core
-protocol change is required.
+The runtime remains discovery-based. `config.toml` selects one provider and
+stores one opaque provider-options table; model, voice, and similar concepts are
+ordinary keys only for engines that define them. Agent Speak discovers the named
+provider beside itself or on `PATH`; it does not maintain a provider registry.
+A wrapper may prepend its own verified provider directories to the child
+process's `PATH`.
 
 ## Ownership
 
@@ -43,8 +44,8 @@ Each layer has one management responsibility:
 | --- | --- |
 | Terminal installer, package manager, or graphical wrapper | Install, update, and remove the Agent Speak and provider executables |
 | Agent Speak | Validate policy, run the MCP server, and manage the selected provider process lifecycle |
-| Provider | List and prepare its models and voices, and manage its engine-specific asset storage |
-| `config.toml` | Store the user's selected backend, model, voice, provider options, and playback policy |
+| Provider | Declare catalogs, propose configuration patches, prepare artifacts, and manage engine-specific storage |
+| `config.toml` | Store the user's provider, opaque provider options, agent option allowlist, and playback policy |
 
 Installing executable code must remain an explicit user-facing CLI or UI
 operation. An agent must not silently install or update a provider. Large model
@@ -64,8 +65,8 @@ external processes. The extension should stay thin:
    extension's persistent global storage.
 4. Discover installed providers by scanning that managed directory, then
    prepend their directories to `PATH` when launching Agent Speak.
-5. Use existing Agent Speak provider commands to inspect readiness and invoke
-   provider-owned model or voice preparation.
+5. Use Agent Speak provider commands to inspect generic catalogs and invoke
+   provider-owned artifact preparation.
 
 The extension installation directory is package-manager-owned and may be
 replaced during an update. It must not be used as mutable provider or model
@@ -150,8 +151,8 @@ managed directory so the runtime is not dependent on a registration database.
 
 ## Likely next work
 
-No Agent Speak or UtterPipe protocol change is needed now. When a graphical
-distribution becomes concrete:
+Protocol v2 preserves this packaging model while removing universal model/voice
+configuration. When a graphical distribution becomes concrete:
 
 1. define and sign the provider release-index schema;
 2. prototype one platform-specific VS Code extension that registers the

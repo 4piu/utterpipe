@@ -1,4 +1,4 @@
-//! Strict v1 control envelopes and shared protocol data types.
+//! Strict v2 control envelopes and shared protocol data types.
 
 use std::fmt;
 
@@ -112,17 +112,22 @@ impl ErrorCode {
     pub const INVALID_STATE: &'static str = "invalid_state";
     pub const WRONG_SESSION: &'static str = "wrong_session";
     pub const METHOD_NOT_SUPPORTED: &'static str = "method_not_supported";
-    pub const INVALID_OPTIONS: &'static str = "invalid_options";
-    pub const INVALID_SELECTION: &'static str = "invalid_selection";
+    pub const UNSUPPORTED_SCHEMA_PROFILE: &'static str = "unsupported_schema_profile";
+    pub const PROVIDER_MISMATCH: &'static str = "provider_mismatch";
+    pub const INVALID_PROVIDER_OPTIONS: &'static str = "invalid_provider_options";
+    pub const INCOMPLETE_PROVIDER_OPTIONS: &'static str = "incomplete_provider_options";
+    pub const INVALID_UTTERANCE_OPTIONS: &'static str = "invalid_utterance_options";
     pub const INVALID_TEXT: &'static str = "invalid_text";
     pub const BUSY: &'static str = "busy";
     pub const RESOURCE_BUSY: &'static str = "resource_busy";
     pub const CANCELLED: &'static str = "cancelled";
     pub const TIMEOUT: &'static str = "timeout";
-    pub const MODEL_MISSING: &'static str = "model_missing";
-    pub const VOICE_MISSING: &'static str = "voice_missing";
+    pub const RESOURCE_MISSING: &'static str = "resource_missing";
     pub const ENGINE_UNAVAILABLE: &'static str = "engine_unavailable";
     pub const NETWORK_ERROR: &'static str = "network_error";
+    pub const AUTHENTICATION_FAILED: &'static str = "authentication_failed";
+    pub const RATE_LIMITED: &'static str = "rate_limited";
+    pub const POLICY_DENIED: &'static str = "policy_denied";
     pub const LICENSE_REQUIRED: &'static str = "license_required";
     pub const INTEGRITY_ERROR: &'static str = "integrity_error";
     pub const PLAN_STALE: &'static str = "plan_stale";
@@ -263,22 +268,23 @@ pub enum DeliveryMode {
     Incremental,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct HostIdentity {
     pub name: String,
     pub version: String,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct HelloParams {
     pub protocol: String,
     pub versions: Vec<u32>,
     pub expected_provider: String,
     pub session: SessionMode,
+    pub utterance_schema_profiles: Vec<String>,
     pub host: HostIdentity,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct ProviderIdentity {
     pub slug: String,
     pub name: String,
@@ -286,63 +292,91 @@ pub struct ProviderIdentity {
     pub version: String,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
-pub struct Capabilities {
-    pub synthesis: bool,
-    pub cancellation: bool,
-    pub model_catalog: bool,
-    pub voice_catalog: bool,
-    pub prepare: bool,
-    pub remove: bool,
-    pub voice_import: bool,
+/// Registered capability names. Unknown names remain forward-compatible.
+pub struct Capability;
+
+impl Capability {
+    pub const SYNTHESIS: &'static str = "synthesis";
+    pub const SYNTHESIS_CANCEL: &'static str = "synthesis.cancel";
+    pub const CATALOG: &'static str = "catalog";
+    pub const PREPARE: &'static str = "prepare";
+    pub const REMOVE: &'static str = "remove";
+    pub const ASSET_IMPORT: &'static str = "asset.import";
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct AudioDelivery {
+    pub mode: DeliveryMode,
+    pub format: String,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+pub struct CatalogDescriptor {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub item_kind: String,
+    pub patchable_options: Vec<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+pub struct ImportKindDescriptor {
+    pub id: String,
+    pub name: String,
+    pub media_types: Vec<String>,
+    pub max_source_bytes: u64,
+    pub patchable_options: Vec<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct HelloResult {
     pub protocol: String,
     pub version: u32,
+    pub framing: String,
     pub provider: ProviderIdentity,
-    pub capabilities: Capabilities,
-    pub delivery_modes: Vec<DeliveryMode>,
-    pub audio_formats: Vec<String>,
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "deserialize_non_null_option"
-    )]
-    pub options_schema: Option<Value>,
+    pub capabilities: Vec<String>,
+    pub audio_deliveries: Vec<AudioDelivery>,
+    pub utterance_schema_profile: String,
+    pub provider_options_schema: Value,
+    pub management_options_schema: Value,
+    pub catalogs: Vec<CatalogDescriptor>,
+    pub import_kinds: Vec<ImportKindDescriptor>,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
-pub struct Selection {
-    pub model_id: String,
-    pub voice_id: String,
-}
-
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct RuntimeLimits {
     pub max_text_code_points: u64,
     pub max_audio_bytes: u32,
     pub synthesis_timeout_ms: u64,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
-pub struct InitializeParams {
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+pub struct RuntimeInitializeParams {
     pub data_dir: String,
     pub cache_dir: String,
-    pub options: Map<String, Value>,
-    pub selection: Selection,
+    pub provider_options: Map<String, Value>,
     pub limits: RuntimeLimits,
-    pub accepted_delivery_modes: Vec<DeliveryMode>,
-    pub accepted_audio_formats: Vec<String>,
+    pub accepted_audio_deliveries: Vec<AudioDelivery>,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
-pub struct InitializeResult {
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+pub struct ManagementInitializeParams {
+    pub data_dir: String,
+    pub cache_dir: String,
+    pub provider_options: Map<String, Value>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+pub struct RuntimeInitializeResult {
     pub ready: bool,
-    pub delivery_mode: DeliveryMode,
-    pub audio_format: String,
-    pub options_schema_version: u32,
+    pub audio_delivery: AudioDelivery,
+    pub utterance_options_schema: Value,
+    pub utterance_options_schema_digest: String,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+pub struct ManagementInitializeResult {
+    pub ready: bool,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -377,6 +411,8 @@ pub struct SynthesisResult {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct SynthesisStartParams {
     pub text: String,
+    #[serde(default)]
+    pub utterance_options: Map<String, Value>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -409,16 +445,17 @@ pub struct ValidateResult {
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
-pub struct CatalogParams {
+pub struct CatalogItemsParams {
+    pub catalog_id: String,
     pub scope: String,
     pub refresh: bool,
-}
-
-#[derive(Clone, Debug, Deserialize, Serialize)]
-pub struct VoiceCatalogParams {
-    pub model_id: String,
-    pub scope: String,
-    pub refresh: bool,
+    pub limit: u16,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_non_null_option"
+    )]
+    pub cursor: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -429,12 +466,21 @@ pub struct LicenseDescriptor {
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
-pub struct ModelDescriptor {
+pub struct CatalogItem {
     pub id: String,
     pub name: String,
-    pub version: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_non_null_option"
+    )]
+    pub description: Option<String>,
     pub status: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub languages: Vec<String>,
+    pub provider_options_patch: Map<String, Value>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub artifacts: Vec<Value>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -447,27 +493,23 @@ pub struct ModelDescriptor {
         deserialize_with = "deserialize_non_null_option"
     )]
     pub installed_bytes: Option<u64>,
-    pub license: LicenseDescriptor,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_non_null_option"
+    )]
+    pub license: Option<LicenseDescriptor>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
-pub struct ModelsResult {
-    pub models: Vec<ModelDescriptor>,
-}
-
-#[derive(Clone, Debug, Deserialize, Serialize)]
-pub struct VoiceDescriptor {
-    pub id: String,
-    pub name: String,
-    pub status: String,
-    pub kind: String,
-    pub languages: Vec<String>,
-    pub license: LicenseDescriptor,
-}
-
-#[derive(Clone, Debug, Deserialize, Serialize)]
-pub struct VoicesResult {
-    pub voices: Vec<VoiceDescriptor>,
+pub struct CatalogItemsResult {
+    pub items: Vec<CatalogItem>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_non_null_option"
+    )]
+    pub next_cursor: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -567,7 +609,8 @@ pub struct RemoveResult {
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
-pub struct VoiceImportParams {
+pub struct AssetImportParams {
+    pub kind: String,
     pub source_path: String,
     pub requested_id: String,
     pub consent_confirmed: bool,
@@ -575,9 +618,15 @@ pub struct VoiceImportParams {
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
-pub struct VoiceImportResult {
-    pub voice_id: String,
+pub struct AssetImportResult {
+    pub artifact_id: String,
     pub status: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_non_null_option"
+    )]
+    pub provider_options_patch: Option<Map<String, Value>>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]

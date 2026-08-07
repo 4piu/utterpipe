@@ -4,7 +4,7 @@ Status: draft | accepted | implemented
 Provider slug: `<slug>`
 Executable: `utterpipe-<slug>`
 Provider version: `<initial SemVer>`
-UtterPipe protocol majors: `1`
+UtterPipe protocol majors: `2`
 
 This document is normative for one provider implementation. It supplements the
 [UtterPipe protocol](https://github.com/4piu/utterpipe/blob/main/docs/SPEC.md)
@@ -68,38 +68,33 @@ before the implementation specification is marked accepted.
 
 ## 6. Identity and capabilities
 
-Give the exact `protocol.hello` identity and every capability flag. Do not
+Give the exact `protocol.hello` identity and every capability string. Do not
 advertise a capability that is planned but absent.
 
 ```json
 {
   "protocol": "utterpipe.tts",
-  "version": 1,
+  "version": 2,
+  "framing": "UTP1",
   "provider": {
     "slug": "<slug>",
     "name": "<display name>",
     "vendor": "<vendor>",
     "version": "<provider SemVer>"
   },
-  "capabilities": {
-    "synthesis": true,
-    "cancellation": false,
-    "model_catalog": false,
-    "voice_catalog": false,
-    "prepare": false,
-    "remove": false,
-    "voice_import": false
-  },
-  "delivery_modes": ["complete"],
-  "audio_formats": ["audio/wav;codec=pcm_s16le"]
+  "capabilities": ["synthesis"],
+  "audio_deliveries": [
+    {"mode": "complete", "format": "audio/wav;codec=pcm_s16le"}
+  ],
+  "utterance_schema_profile": "utterpipe.utterance-options/1"
 }
 ```
 
-Every provider supports complete PCM16 WAV. It may additionally advertise raw
-PCM16, MP3, Ogg Opus, AAC, and/or FLAC using only the delivery/format pairs
-registered by the protocol. Add `incremental` only when bytes genuinely become
-available before synthesis finishes. Do not use transport chunking after full
-generation to claim incremental delivery.
+Every provider supports at least one complete delivery pair; no codec is
+mandatory. Advertise exact registered pairs, not independent lists. Add
+`incremental` only when bytes genuinely become available before synthesis
+finishes. Do not use transport chunking after full generation to claim
+incremental delivery.
 
 ## 7. Provider options
 
@@ -109,37 +104,33 @@ compatibility, and secret handling.
 | Option | Type | Required | Default | Secret | Meaning |
 | --- | --- | --- | --- | --- | --- |
 
-Include the exact JSON Schema Draft 2020-12 returned during hello, if exposed.
-Unknown options must be rejected. Persistent provider settings are forbidden.
-State which options affect synthesis (for example speed, pitch, sampling,
-inference steps, threads, or output sample rate), their units, and whether a
-change requires a new runtime session. Protocol v1 options are startup-fixed;
-do not invent undocumented per-request controls. If output sample rate is
-configurable, report the actual result rate and describe resampling ownership.
+Include the exact complete-runtime and partial-management JSON Schemas returned
+during hello. Unknown options must be rejected. Persistent provider settings are
+forbidden. Mark secrets `writeOnly` and define redaction.
 
-## 8. Model identity and catalog mapping
+Define a second table for every per-utterance option, its resolved availability,
+bounded `utterpipe.utterance-options/1` property schema, agent-facing metadata,
+and interaction with fixed values. Include the exact empty or populated schema
+and canonical digest returned by initialization. A supplied top-level value
+atomically replaces that option for one request and never persists. If sample
+rate is configurable, report the actual result rate and describe resampling
+ownership. No option changes the negotiated wire delivery pair.
 
-Define:
+## 8. Catalog and provider-option mapping
 
-- stable model IDs and their relationship to upstream revisions;
-- installed/available/embedded/incompatible states;
-- languages and hardware metadata;
-- source URLs and checksum authority;
-- download and installed-size calculation;
-- model update compatibility and rollback;
-- behavior when upstream removes or mutates an artifact.
+Define every optional generic catalog, stable item and artifact IDs, display
+kind, status mapping, pagination, refresh behavior, sizes, languages, sources,
+checksums, license/provenance, and constrained provider-options patch. A catalog
+may be named `models` or `voices`, but those names have no special wire meaning.
+State what partial provider configuration establishes its context and how a host
+uses a proposed patch without understanding engine-specific keys.
 
-## 9. Voice identity and catalog mapping
+## 9. Artifact identity and import
 
-Define:
-
-- stable voice IDs;
-- fixed, downloadable, imported, embedded, and remote voices;
-- model/voice compatibility;
-- language metadata;
-- per-voice license and provenance;
-- imported-reference consent and retention rules;
-- fallback behavior when upstream cannot list voices.
+Define provider-owned artifact revisions, update compatibility and rollback,
+behavior when upstream removes or mutates an artifact, every advertised import
+kind, source media validation, consent/provenance, strictly read-only source
+handling, returned artifact IDs, and any proposed provider-options patch.
 
 ## 10. Storage layout and schema
 
@@ -172,7 +163,7 @@ purge. Identify which actions use the network and which can be repeated safely.
 
 ## 12. Engine initialization
 
-Define how initialized selection/options become engine state, what is loaded at
+Define how initialized provider options become engine state, what is loaded at
 runtime startup, expected cold/warm time and memory, thread ownership, and all
 readiness failures. Startup must not download or synthesize. A runtime must
 handle repeated sequential synthesis until shutdown and must not exit merely
@@ -183,10 +174,11 @@ because it was idle.
 Specify:
 
 - text normalization and Unicode behavior;
-- initialized model/voice selection;
+- initialized provider-option mapping;
+- resolved utterance-option mapping and one-request replacement semantics;
 - engine parameters and fixed defaults;
 - output sample rate/channels/sample type;
-- complete PCM16 WAV conversion and clipping policy;
+- conversion and clipping policy for every advertised PCM output;
 - every advertised output format and delivery pairing;
 - for incremental raw PCM, first-sample behavior, alignment, backpressure, and
   whether engine callbacks are genuinely concurrent with generation;
@@ -246,8 +238,8 @@ implementation as machine management. At minimum consider:
 ```text
 utterpipe-<slug> info
 utterpipe-<slug> doctor
-utterpipe-<slug> models list
-utterpipe-<slug> voices list
+utterpipe-<slug> catalogs
+utterpipe-<slug> catalog <id>
 utterpipe-<slug> protocol --stdio
 ```
 
@@ -255,8 +247,8 @@ utterpipe-<slug> protocol --stdio
 
 Define artifact naming, hashes/signatures, SBOM, notices, package-manager
 targets, reproducible build inputs, vulnerability update policy, and provider
-binary upgrade behavior. Models and voices are separate artifacts unless the
-specification explicitly justifies and licenses an embedded asset.
+binary upgrade behavior. Large engine resources remain separately managed
+artifacts unless the specification explicitly justifies and licenses embedding.
 
 ## 19. Test and acceptance matrix
 
@@ -265,9 +257,10 @@ Every provider tests:
 - the common UtterPipe provider conformance suite;
 - all claimed OS/architecture artifacts;
 - clean machine installation and direct CLI;
-- missing/corrupt/incompatible model and voice;
-- exact option/schema validation;
-- bounded valid complete PCM16 WAV output;
+- missing/corrupt/incompatible provider artifacts;
+- complete/partial provider schemas, resolved utterance schema, digest, bounds,
+  and exact option validation before side effects;
+- bounded valid output for every advertised complete pair;
 - every optional delivery/format pair, including exact encoded-byte relay,
   arbitrary encoded frame boundaries, timing, counts, backpressure,
   cancellation, and partial failure when advertised;

@@ -1,82 +1,88 @@
 # Build your first UtterPipe provider
 
-This is the shortest path to a useful provider. The
-[protocol specification](SPEC.md) remains normative; the
+This is the shortest path to a useful Protocol v2 provider. The
+[protocol specification](SPEC.md) is normative; the
 [provider specification template](PROVIDER-SPEC-TEMPLATE.md) records the
 engine-specific decisions that must not be left implicit.
 
 ## 1. Choose the executable identity
 
-Pick a stable lowercase slug and ship a directly runnable executable named
-`utterpipe-<slug>` (`.exe` on Windows). `protocol.hello` must report the exact
-same slug and a SemVer provider version. Keep configuration in the host; do not
-invent a second mutable provider config file.
+Pick a stable lowercase slug and ship `utterpipe-<slug>` (`.exe` on Windows).
+`protocol.hello` reports the exact same slug and a SemVer product version. Keep
+user configuration in the host; do not invent a second mutable provider config
+file.
 
-## 2. Implement the minimum runtime session
+## 2. Implement the minimum runtime
 
-A minimal provider needs these requests in order:
+A minimal provider handles, in order:
 
-1. `protocol.hello` — negotiate protocol major 1 and advertise truthful
-   capabilities;
-2. `session.initialize` — strictly validate selection, limits, options, and an
-   offered delivery/format pair;
-3. `runtime.health` — report local readiness without network access or
-   synthesis;
-4. `synthesis.start` — generate one bounded utterance;
-5. `session.shutdown` — acknowledge shutdown and exit cleanly.
+1. `protocol.hello` — negotiate protocol major 2 and
+   `utterpipe.utterance-options/1`;
+2. `session.initialize` — validate complete `provider_options`, limits, and an
+   ordered list of exact audio delivery pairs;
+3. `runtime.health` — report local readiness without network access or speech;
+4. `synthesis.start` — validate text and `utterance_options`, then produce one
+   bounded result;
+5. `session.shutdown` — release resources and exit cleanly.
 
-The protocol reader must remain responsive while engine work runs elsewhere so
-it can handle cancellation or shutdown. Return `busy` for an unrelated request
-while work is active.
+Keep the protocol reader responsive while engine work runs elsewhere. Return
+`busy` for unrelated work and keep cancellation/shutdown responsive. The
+deterministic `utterpipe-fake` state machine is the reference after its v2
+implementation lands.
 
-Catalogs, preparation, removal, voice import, and cancellation are optional.
-Advertise each capability only after its complete method set exists. The
-deterministic [`utterpipe-fake`](../src/fake.rs) implementation is the smallest
-working state-machine reference.
+## 3. Advertise only exact audio pairs
 
-## 3. Start with complete PCM16 WAV
+Every provider supports at least one complete pair. No codec is mandatory. A
+provider that receives MP3 or FLAC from an upstream service can advertise and
+relay that format without decoding it. Add incremental delivery only when bytes
+become available before synthesis finishes; chunking a completed result is not
+incremental generation.
 
-Every provider must support `complete` delivery with
-`audio/wav;codec=pcm_s16le`. Return one internally consistent, bounded PCM16
-RIFF/WAVE result. Once all audio is ready, send the correlated successful
-response declaring its exact metadata and byte length, immediately followed by
-the one audio frame. Validate the final container before sending either.
+The host offers only pairs it consumes. Provider options may influence an
+engine-native format but never change the selected UtterPipe wire pair.
 
-Add incremental PCM, MP3, Ogg Opus, AAC, or FLAC only when the engine or
-upstream transport genuinely produces data before completion and the provider
-can obey the registered format rules. Dividing a completed result into chunks
-is not incremental generation.
+## 4. Separate fixed and utterance options
 
-## 4. Keep initialization strict and quiet
+Return complete-runtime and partial-management provider-option schemas from
+hello. Runtime initialization receives one opaque `provider_options` object;
+there is no universal model or voice selection.
 
-Initialization must not download, accept licenses, contact a service, or mutate
-`data_dir`. It may atomically materialize only a bounded, reconstructible engine
-cache explicitly declared by the provider specification. Missing models or
-voices return actionable typed errors.
+Return the exact resolved utterance-options schema and verified canonical digest
+from successful runtime initialization. Even a provider with no per-request
+controls returns the closed empty schema. Use only the bounded
+`utterpipe.utterance-options/1` profile.
 
-Provider options are one startup JSON object. Reject unknown fields and invalid
-combinations. If hello advertises `options_schema`, return the exact JSON Schema
-Draft 2020-12 object and use a positive provider-defined
-`options_schema_version` during initialization.
+For synthesis, validate the whole utterance-options object before inference,
+network access, billing, or audio. A supplied top-level value replaces that
+option for one request; omission uses initialized behavior. Never persist a
+request override.
 
-## 5. Run conformance
+## 5. Add management only when complete
 
-Build the UtterPipe tools and your provider, prepare any required assets through
-the provider's explicit management path, then run:
+Catalogs are generic provider-declared collections. A provider may name them
+`models` or `voices`, but those names have no special wire behavior. Catalog
+items use opaque IDs and propose constrained provider-options patches that a
+host shows before user-confirmed persistence.
+
+Preparation and removal use same-process plan/apply pairs. Asset import uses a
+strictly read-only, user-approved source. Advertise `catalog`, `prepare`,
+`remove`, `asset.import`, or `synthesis.cancel` only after every required method
+and failure path exists.
+
+## 6. Run conformance
+
+The v2 smoke-conformance CLI uses this shape:
 
 ```console
 utterpipe-conformance \
   --provider /absolute/path/to/utterpipe-<slug> \
   --expected-provider <slug> \
-  --model-id <installed-model> \
-  --voice-id <installed-voice> \
+  --provider-options-json '{...}' \
   --delivery complete
 ```
 
-Add `--options-json '{...}'` when the provider requires options. Use
-`--data-dir` and `--cache-dir` for existing absolute roots. The conformance
-runner never downloads or prepares assets.
-
-Before release, also test malformed/duplicate JSON, frame bounds, cancellation
-when advertised, EOF cleanup, repeated sequential synthesis, concurrent
-provider processes sharing assets, and every advertised management capability.
+The checked-in runner is a baseline, not a complete v2 release gate. Before
+releasing, also test malformed and duplicate JSON, pre-allocation frame bounds,
+cancellation races, EOF cleanup, repeated sequential synthesis, concurrent
+provider processes sharing assets, generic catalogs and patches, and every
+advertised management capability.

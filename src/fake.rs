@@ -4,7 +4,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
@@ -13,13 +13,16 @@ use crate::audio::{PcmFormat, pcm16_wave};
 use crate::framing::{Frame, FrameError, FrameKind, Limits, read_frame, write_frame};
 use crate::json::parse_object;
 use crate::message::{
-    AudioMetadata, Capabilities, CatalogParams, DeliveryMode, ErrorCode, Event, HelloParams,
-    HelloResult, InitializeParams, InitializeResult, PrepareApplyParams, PreparePlanParams,
-    ProtocolError, ProviderIdentity, RemoveApplyParams, RemovePlanParams, RemoveResult, Request,
-    Response, SessionMode, SynthesisResult, VoiceCatalogParams, validate_request_id,
+    AudioDelivery, AudioMetadata, Capability, CatalogDescriptor, CatalogItemsParams, DeliveryMode,
+    ErrorCode, Event, HelloParams, HelloResult, ManagementInitializeParams,
+    ManagementInitializeResult, PrepareApplyParams, PreparePlanParams, ProtocolError,
+    ProviderIdentity, RemoveApplyParams, RemovePlanParams, RemoveResult, Request, Response,
+    RuntimeInitializeParams, RuntimeInitializeResult, SessionMode, SynthesisResult,
+    SynthesisStartParams, validate_request_id,
 };
+use crate::schema::{utterance_schema_digest, validate_utterance_options};
 use crate::store::{FakeStore, StoreError};
-use crate::{PROTOCOL_ID, PROTOCOL_MAJOR};
+use crate::{PROTOCOL_ID, PROTOCOL_MAJOR, UTTERANCE_SCHEMA_PROFILE};
 
 pub const SLUG: &str = "fake";
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -47,6 +50,7 @@ struct FakeOptions {
     samples_per_frame: u32,
     fail_after_frames: Option<u32>,
     management_delay_ms: u64,
+    tone: String,
 }
 
 impl Default for FakeOptions {
@@ -60,6 +64,7 @@ impl Default for FakeOptions {
             samples_per_frame: 240,
             fail_after_frames: None,
             management_delay_ms: 25,
+            tone: "neutral".into(),
         }
     }
 }
@@ -72,7 +77,10 @@ impl FakeOptions {
         }
         .validate()
         .map_err(|_| {
-            ProtocolError::new(ErrorCode::INVALID_OPTIONS, "audio format option is invalid")
+            ProtocolError::new(
+                ErrorCode::INVALID_PROVIDER_OPTIONS,
+                "audio format option is invalid",
+            )
         })?;
         if self.chunk_delay_ms > 1_000
             || self.start_delay_ms > 5_000
@@ -82,9 +90,10 @@ impl FakeOptions {
             || self
                 .fail_after_frames
                 .is_some_and(|frame| frame == 0 || frame > self.frames)
+            || !matches!(self.tone.as_str(), "neutral" | "bright")
         {
             return Err(ProtocolError::new(
-                ErrorCode::INVALID_OPTIONS,
+                ErrorCode::INVALID_PROVIDER_OPTIONS,
                 "fake provider option is outside its allowed range",
             ));
         }
@@ -94,7 +103,7 @@ impl FakeOptions {
 
 #[derive(Debug)]
 struct RuntimeConfig {
-    delivery: DeliveryMode,
+    delivery: AudioDelivery,
     options: FakeOptions,
     max_text_code_points: u64,
     max_audio_bytes: u32,
@@ -379,7 +388,29 @@ fn hello(state: &mut State, request: Request) -> Result<Action, FakeProviderErro
             request.id,
             ProtocolError::new(
                 ErrorCode::UNSUPPORTED_PROTOCOL,
-                "protocol major 1 was not offered",
+                "protocol major 2 was not offered",
+            ),
+        ));
+    }
+    if params.expected_provider != SLUG {
+        return Action::response(Response::error(
+            request.id,
+            ProtocolError::new(
+                ErrorCode::PROVIDER_MISMATCH,
+                "expected provider does not match fake provider",
+            ),
+        ));
+    }
+    if !params
+        .utterance_schema_profiles
+        .iter()
+        .any(|profile| profile == UTTERANCE_SCHEMA_PROFILE)
+    {
+        return Action::response(Response::error(
+            request.id,
+            ProtocolError::new(
+                ErrorCode::UNSUPPORTED_SCHEMA_PROFILE,
+                "utterance schema profile 1 was not offered",
             ),
         ));
     }
@@ -387,24 +418,32 @@ fn hello(state: &mut State, request: Request) -> Result<Action, FakeProviderErro
     let result = HelloResult {
         protocol: PROTOCOL_ID.into(),
         version: PROTOCOL_MAJOR,
+        framing: "UTP1".into(),
         provider: ProviderIdentity {
             slug: SLUG.into(),
             name: "UtterPipe deterministic fake".into(),
             vendor: "UtterPipe contributors".into(),
             version: VERSION.into(),
         },
-        capabilities: Capabilities {
-            synthesis: true,
-            cancellation: true,
-            model_catalog: true,
-            voice_catalog: true,
-            prepare: true,
-            remove: true,
-            voice_import: false,
-        },
-        delivery_modes: vec![DeliveryMode::Complete, DeliveryMode::Incremental],
-        audio_formats: vec![WAVE_FORMAT.into(), PCM_FORMAT.into()],
-        options_schema: Some(options_schema()),
+        capabilities: vec![
+            Capability::SYNTHESIS.into(),
+            Capability::SYNTHESIS_CANCEL.into(),
+            Capability::CATALOG.into(),
+            Capability::PREPARE.into(),
+            Capability::REMOVE.into(),
+        ],
+        audio_deliveries: supported_audio_deliveries(),
+        utterance_schema_profile: UTTERANCE_SCHEMA_PROFILE.into(),
+        provider_options_schema: provider_options_schema(),
+        management_options_schema: provider_options_schema(),
+        catalogs: vec![CatalogDescriptor {
+            id: "voices".into(),
+            name: "Voices".into(),
+            description: "Deterministic fake voice renderings.".into(),
+            item_kind: "voice".into(),
+            patchable_options: vec!["tone".into()],
+        }],
+        import_kinds: vec![],
     };
     Action::response(Response::success(request.id, result)?)
 }
@@ -425,67 +464,29 @@ fn initialize(state: &mut State, request: Request) -> Result<Action, FakeProvide
             ),
         ));
     }
-    let params: InitializeParams = match request.params_as() {
+    match state.session.expect("hello set session") {
+        SessionMode::Inspect => unreachable!("inspect rejected above"),
+        SessionMode::Runtime => initialize_runtime(state, request),
+        SessionMode::Management => initialize_management(state, request),
+    }
+}
+
+fn initialize_runtime(state: &mut State, request: Request) -> Result<Action, FakeProviderError> {
+    let params: RuntimeInitializeParams = match request.params_as() {
         Ok(params) => params,
         Err(error) => return Action::response(Response::error(request.id, error)),
     };
-    if !Path::new(&params.data_dir).is_absolute()
-        || !Path::new(&params.cache_dir).is_absolute()
-        || params.data_dir == params.cache_dir
-    {
-        return Action::response(Response::error(
-            request.id,
-            ProtocolError::new(
-                ErrorCode::INVALID_MESSAGE,
-                "data and cache paths must be distinct and absolute",
-            ),
-        ));
-    }
-    if state.session == Some(SessionMode::Runtime)
-        && (params.selection.model_id.is_empty() || params.selection.voice_id.is_empty())
-    {
-        return Action::response(Response::error(
-            request.id,
-            ProtocolError::new(
-                ErrorCode::INVALID_SELECTION,
-                "runtime model and voice must be selected",
-            ),
-        ));
-    }
-    if params.selection.model_id != "fake" && !params.selection.model_id.is_empty() {
-        return Action::response(Response::error(
-            request.id,
-            ProtocolError::new(
-                ErrorCode::INVALID_SELECTION,
-                "fake provider model must be 'fake'",
-            ),
-        ));
-    }
-    if params.selection.voice_id != "default" && !params.selection.voice_id.is_empty() {
-        return Action::response(Response::error(
-            request.id,
-            ProtocolError::new(
-                ErrorCode::INVALID_SELECTION,
-                "fake provider voice must be 'default'",
-            ),
-        ));
-    }
-    let options: FakeOptions = match serde_json::from_value(Value::Object(params.options)) {
-        Ok(options) => options,
-        Err(_) => {
-            return Action::response(Response::error(
-                request.id,
-                ProtocolError::new(
-                    ErrorCode::INVALID_OPTIONS,
-                    "fake provider options are invalid",
-                ),
-            ));
-        }
-    };
-    if let Err(error) = options.validate() {
+    if let Err(error) = validate_roots(&params.data_dir, &params.cache_dir) {
         return Action::response(Response::error(request.id, error));
     }
-    if params.limits.max_text_code_points == 0 || params.limits.max_audio_bytes == 0 {
+    let options = match parse_options(params.provider_options) {
+        Ok(options) => options,
+        Err(error) => return Action::response(Response::error(request.id, error)),
+    };
+    if params.limits.max_text_code_points == 0
+        || params.limits.max_audio_bytes == 0
+        || params.limits.synthesis_timeout_ms == 0
+    {
         return Action::response(Response::error(
             request.id,
             ProtocolError::new(
@@ -494,29 +495,24 @@ fn initialize(state: &mut State, request: Request) -> Result<Action, FakeProvide
             ),
         ));
     }
-    let choice = params
-        .accepted_delivery_modes
+    if params.accepted_audio_deliveries.is_empty()
+        || has_duplicate_deliveries(&params.accepted_audio_deliveries)
+    {
+        return Action::response(Response::error(
+            request.id,
+            ProtocolError::new(
+                ErrorCode::INVALID_MESSAGE,
+                "audio delivery offer must be nonempty and unique",
+            ),
+        ));
+    }
+    let supported = supported_audio_deliveries();
+    let Some(delivery) = params
+        .accepted_audio_deliveries
         .iter()
-        .find_map(|mode| match mode {
-            DeliveryMode::Complete
-                if params
-                    .accepted_audio_formats
-                    .iter()
-                    .any(|item| item == WAVE_FORMAT) =>
-            {
-                Some((DeliveryMode::Complete, WAVE_FORMAT))
-            }
-            DeliveryMode::Incremental
-                if params
-                    .accepted_audio_formats
-                    .iter()
-                    .any(|item| item == PCM_FORMAT) =>
-            {
-                Some((DeliveryMode::Incremental, PCM_FORMAT))
-            }
-            _ => None,
-        });
-    let Some((delivery_mode, audio_format)) = choice else {
+        .find(|candidate| supported.contains(candidate))
+        .cloned()
+    else {
         return Action::response(Response::error(
             request.id,
             ProtocolError::new(
@@ -525,25 +521,56 @@ fn initialize(state: &mut State, request: Request) -> Result<Action, FakeProvide
             ),
         ));
     };
+    let schema = utterance_options_schema();
+    let digest = utterance_schema_digest(&schema).expect("static fake schema is valid");
+    state.initialized = true;
+    state.data_dir = Some(params.data_dir);
+    state.runtime = Some(RuntimeConfig {
+        delivery: delivery.clone(),
+        options,
+        max_text_code_points: params.limits.max_text_code_points,
+        max_audio_bytes: params.limits.max_audio_bytes,
+    });
+    Action::response(Response::success(
+        request.id,
+        RuntimeInitializeResult {
+            ready: true,
+            audio_delivery: delivery,
+            utterance_options_schema: schema,
+            utterance_options_schema_digest: digest,
+        },
+    )?)
+}
+
+fn initialize_management(state: &mut State, request: Request) -> Result<Action, FakeProviderError> {
+    if request.params.contains_key("limits")
+        || request.params.contains_key("accepted_audio_deliveries")
+    {
+        return Action::response(Response::error(
+            request.id,
+            ProtocolError::new(
+                ErrorCode::INVALID_MESSAGE,
+                "management initialization cannot negotiate runtime audio",
+            ),
+        ));
+    }
+    let params: ManagementInitializeParams = match request.params_as() {
+        Ok(params) => params,
+        Err(error) => return Action::response(Response::error(request.id, error)),
+    };
+    if let Err(error) = validate_roots(&params.data_dir, &params.cache_dir) {
+        return Action::response(Response::error(request.id, error));
+    }
+    let options = match parse_options(params.provider_options) {
+        Ok(options) => options,
+        Err(error) => return Action::response(Response::error(request.id, error)),
+    };
     state.initialized = true;
     state.data_dir = Some(params.data_dir);
     state.management_delay_ms = options.management_delay_ms;
-    if state.session == Some(SessionMode::Runtime) {
-        state.runtime = Some(RuntimeConfig {
-            delivery: delivery_mode,
-            options,
-            max_text_code_points: params.limits.max_text_code_points,
-            max_audio_bytes: params.limits.max_audio_bytes,
-        });
-    }
     Action::response(Response::success(
         request.id,
-        InitializeResult {
-            ready: true,
-            delivery_mode,
-            audio_format: audio_format.into(),
-            options_schema_version: 1,
-        },
+        ManagementInitializeResult { ready: true },
     )?)
 }
 
@@ -561,15 +588,24 @@ fn handle_runtime(
             }
         }
         "synthesis.start" => {
-            #[derive(Deserialize)]
-            struct Params {
-                text: String,
-            }
-            let params: Params = match request.params_as() {
+            let params: SynthesisStartParams = match request.params_as() {
                 Ok(params) => params,
                 Err(error) => return Action::response(Response::error(request.id, error)),
             };
             let runtime = state.runtime.as_ref().expect("runtime initialized");
+            if let Err(paths) =
+                validate_utterance_options(&utterance_options_schema(), &params.utterance_options)
+            {
+                let mut error = ProtocolError::new(
+                    ErrorCode::INVALID_UTTERANCE_OPTIONS,
+                    "utterance options do not match the resolved schema",
+                );
+                error.details = Some(Map::from_iter([(
+                    "paths".into(),
+                    Value::Array(paths.into_iter().map(Value::String).collect()),
+                )]));
+                return Action::response(Response::error(request.id, error));
+            }
             if params.text.is_empty()
                 || params.text.chars().count() as u64 > runtime.max_text_code_points
                 || params.text.contains('\0')
@@ -587,7 +623,7 @@ fn handle_runtime(
                 * u64::from(runtime.options.channels)
                 * 2;
             let projected = projected_pcm
-                + if runtime.delivery == DeliveryMode::Complete {
+                + if runtime.delivery.mode == DeliveryMode::Complete {
                     44
                 } else {
                     0
@@ -602,11 +638,15 @@ fn handle_runtime(
                 ));
             }
             let (cancel_tx, cancel_rx) = watch::channel(false);
+            let mut options = runtime.options.clone();
+            if let Some(tone) = params.utterance_options.get("tone").and_then(Value::as_str) {
+                options.tone = tone.into();
+            }
             let id = request.id;
             let task = tokio::spawn(synthesize(
                 id.clone(),
-                runtime.delivery,
-                runtime.options.clone(),
+                runtime.delivery.mode,
+                options,
                 params.text,
                 cancel_rx,
                 operation_tx,
@@ -656,40 +696,32 @@ fn handle_management(
                 )?)
             }
         }
-        "catalog.models" => {
-            let params: CatalogParams = match request.params_as() {
+        "catalog.items" => {
+            let params: CatalogItemsParams = match request.params_as() {
                 Ok(params) => params,
                 Err(error) => return Action::response(Response::error(request.id, error)),
             };
-            if !valid_scope(&params.scope) {
+            if !valid_scope(&params.scope)
+                || params.catalog_id != "voices"
+                || !(1..=256).contains(&params.limit)
+                || params
+                    .cursor
+                    .as_ref()
+                    .is_some_and(|cursor| cursor.is_empty() || cursor.len() > 256)
+            {
                 return Action::response(Response::error(
                     request.id,
-                    ProtocolError::new(ErrorCode::INVALID_MESSAGE, "catalog scope is invalid"),
+                    ProtocolError::new(ErrorCode::INVALID_MESSAGE, "catalog request is invalid"),
                 ));
             }
-            Action::response(Response::success(
-                request.id,
-                json!({"models":[model_descriptor()]}),
-            )?)
-        }
-        "catalog.voices" => {
-            let params: VoiceCatalogParams = match request.params_as() {
-                Ok(params) => params,
-                Err(error) => return Action::response(Response::error(request.id, error)),
-            };
-            if !valid_scope(&params.scope) || params.model_id != "fake" {
-                return Action::response(Response::error(
-                    request.id,
-                    ProtocolError::new(
-                        ErrorCode::INVALID_SELECTION,
-                        "voice catalog selection is invalid",
-                    ),
-                ));
+            if params.cursor.is_some() {
+                return Action::response(Response::success(request.id, json!({"items":[]}))?);
             }
-            Action::response(Response::success(
-                request.id,
-                json!({"voices":[voice_descriptor()]}),
-            )?)
+            let mut items = vec![catalog_item("neutral", "Neutral")];
+            if params.limit > 1 {
+                items.push(catalog_item("bright", "Bright"));
+            }
+            Action::response(Response::success(request.id, json!({"items":items}))?)
         }
         "prepare.plan" => {
             let _params: PreparePlanParams = match request.params_as() {
@@ -781,10 +813,7 @@ fn handle_management(
             {
                 return Action::response(Response::error(
                     request.id,
-                    ProtocolError::new(
-                        ErrorCode::INVALID_SELECTION,
-                        "removal selection is invalid",
-                    ),
+                    ProtocolError::new(ErrorCode::INVALID_MESSAGE, "removal selection is invalid"),
                 ));
             }
             let artifacts = if params.purge {
@@ -837,7 +866,7 @@ fn handle_management(
                 },
             )?)
         }
-        "voice.import" => Action::response(Response::error(
+        "asset.import" => Action::response(Response::error(
             request.id,
             ProtocolError::new(
                 ErrorCode::METHOD_NOT_SUPPORTED,
@@ -893,7 +922,8 @@ async fn synthesize(
     };
     let seed = text
         .chars()
-        .fold(0_u16, |sum, value| sum.wrapping_add(value as u16));
+        .fold(0_u16, |sum, value| sum.wrapping_add(value as u16))
+        .wrapping_add(if options.tone == "bright" { 10_000 } else { 0 });
     let chunks: Vec<Vec<u8>> = (0..options.frames)
         .map(|frame| {
             deterministic_pcm(
@@ -1105,17 +1135,65 @@ fn is_management_method(method: &str) -> bool {
     matches!(
         method,
         "provider.validate"
-            | "catalog.models"
-            | "catalog.voices"
+            | "catalog.items"
             | "prepare.plan"
             | "prepare.apply"
             | "remove.plan"
             | "remove.apply"
-            | "voice.import"
+            | "asset.import"
     )
 }
 
-fn options_schema() -> Value {
+fn supported_audio_deliveries() -> Vec<AudioDelivery> {
+    vec![
+        AudioDelivery {
+            mode: DeliveryMode::Complete,
+            format: WAVE_FORMAT.into(),
+        },
+        AudioDelivery {
+            mode: DeliveryMode::Incremental,
+            format: PCM_FORMAT.into(),
+        },
+    ]
+}
+
+fn has_duplicate_deliveries(deliveries: &[AudioDelivery]) -> bool {
+    deliveries
+        .iter()
+        .enumerate()
+        .any(|(index, delivery)| deliveries[..index].contains(delivery))
+}
+
+fn validate_roots(data_dir: &str, cache_dir: &str) -> Result<(), ProtocolError> {
+    let data = Path::new(data_dir);
+    let cache = Path::new(cache_dir);
+    if !data.is_absolute()
+        || !cache.is_absolute()
+        || data == cache
+        || data.starts_with(cache)
+        || cache.starts_with(data)
+    {
+        Err(ProtocolError::new(
+            ErrorCode::INVALID_MESSAGE,
+            "data and cache paths must be distinct, non-nested, and absolute",
+        ))
+    } else {
+        Ok(())
+    }
+}
+
+fn parse_options(options: Map<String, Value>) -> Result<FakeOptions, ProtocolError> {
+    let options: FakeOptions = serde_json::from_value(Value::Object(options)).map_err(|_| {
+        ProtocolError::new(
+            ErrorCode::INVALID_PROVIDER_OPTIONS,
+            "fake provider options are invalid",
+        )
+    })?;
+    options.validate()?;
+    Ok(options)
+}
+
+fn provider_options_schema() -> Value {
     json!({
         "$schema":"https://json-schema.org/draft/2020-12/schema",
         "type":"object",
@@ -1128,23 +1206,43 @@ fn options_schema() -> Value {
             "frames":{"type":"integer","minimum":1,"maximum":1000,"default":4},
             "samples_per_frame":{"type":"integer","minimum":1,"maximum":48000,"default":240},
             "fail_after_frames":{"type":["integer","null"],"minimum":1},
-            "management_delay_ms":{"type":"integer","minimum":0,"maximum":5000,"default":25}
+            "management_delay_ms":{"type":"integer","minimum":0,"maximum":5000,"default":25},
+            "tone":{"type":"string","enum":["neutral","bright"],"default":"neutral"}
         }
     })
 }
 
-fn model_descriptor() -> Value {
+fn utterance_options_schema() -> Value {
     json!({
-        "id":"fake","name":"Deterministic fake model","version":"1",
-        "status":"embedded","languages":["und"],"download_bytes":0,"installed_bytes":0,
-        "license":{"id":"Apache-2.0","url":"https://www.apache.org/licenses/LICENSE-2.0","requires_acceptance":false}
+        "$schema":"https://json-schema.org/draft/2020-12/schema",
+        "type":"object",
+        "additionalProperties":false,
+        "maxProperties":64,
+        "properties":{
+            "tone":{
+                "type":"string",
+                "enum":["neutral","bright"],
+                "maxLength":16,
+                "title":"Voice tone",
+                "description":"Selects the deterministic waveform rendering.",
+                "x-utterpipe":{
+                    "default_behavior":"Omission uses the configured tone.",
+                    "use_when":"Use when a neutral or bright rendering is wanted.",
+                    "omit_when":"Omit when the configured tone is suitable.",
+                    "effects":["The option changes the deterministic sample values."]
+                }
+            }
+        }
     })
 }
 
-fn voice_descriptor() -> Value {
+fn catalog_item(id: &str, name: &str) -> Value {
     json!({
-        "id":"default","name":"Deterministic default","status":"embedded","kind":"embedded",
+        "id":id,"name":name,"description":format!("{name} deterministic rendering."),
+        "status":"embedded",
         "languages":["und"],
+        "provider_options_patch":{"tone":id},
+        "artifacts":[],
         "license":{"id":"Apache-2.0","url":"https://www.apache.org/licenses/LICENSE-2.0","requires_acceptance":false}
     })
 }
@@ -1154,9 +1252,10 @@ pub fn store_error(error: StoreError) -> ProtocolError {
         StoreError::Busy => {
             ProtocolError::new(ErrorCode::RESOURCE_BUSY, "shared provider data is busy")
         }
-        StoreError::Missing => {
-            ProtocolError::new(ErrorCode::MODEL_MISSING, "fake artifact is not installed")
-        }
+        StoreError::Missing => ProtocolError::new(
+            ErrorCode::RESOURCE_MISSING,
+            "fake artifact is not installed",
+        ),
         StoreError::InvalidVersion => {
             ProtocolError::new(ErrorCode::INTEGRITY_ERROR, "artifact version is invalid")
         }

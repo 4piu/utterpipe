@@ -10,9 +10,10 @@ use utterpipe::client::{HostError, SynthesisTracker};
 use utterpipe::framing::{Frame, FrameKind, Limits, read_frame, write_frame};
 use utterpipe::json::parse_object;
 use utterpipe::message::{
-    DeliveryMode, ErrorCode, Event, HelloResult, InitializeResult, ModelsResult, RemoveResult,
-    Request, Response, VoicesResult,
+    Capability, CatalogItemsResult, DeliveryMode, ErrorCode, Event, HelloResult,
+    ManagementInitializeResult, RemoveResult, Request, Response, RuntimeInitializeResult,
 };
+use utterpipe::schema::verify_utterance_schema_digest;
 
 const FAKE: &str = env!("CARGO_BIN_EXE_utterpipe-fake");
 const CONFORMANCE: &str = env!("CARGO_BIN_EXE_utterpipe-conformance");
@@ -80,8 +81,9 @@ impl Harness {
                 "hello",
                 "protocol.hello",
                 json!({
-                    "protocol":"utterpipe.tts","versions":[1],"expected_provider":"fake",
-                    "session":session,"host":{"name":"tests","version":"1.0.0"}
+                    "protocol":"utterpipe.tts","versions":[2],"expected_provider":"fake",
+                    "session":session,"utterance_schema_profiles":["utterpipe.utterance-options/1"],
+                    "host":{"name":"tests","version":"1.0.0"}
                 }),
             )
             .unwrap(),
@@ -93,7 +95,7 @@ impl Harness {
     async fn initialize(&mut self, delivery: DeliveryMode, options: Value, max_audio_bytes: u32) {
         let data_dir = self.temporary.path().join("data");
         let cache_dir = self.temporary.path().join("cache");
-        let (delivery, format) = match delivery {
+        let (delivery_name, format) = match delivery {
             DeliveryMode::Complete => ("complete", "audio/wav;codec=pcm_s16le"),
             DeliveryMode::Incremental => ("incremental", "audio/pcm;codec=pcm_s16le"),
         };
@@ -102,17 +104,22 @@ impl Harness {
                 "init",
                 "session.initialize",
                 json!({
-                    "data_dir":data_dir,"cache_dir":cache_dir,"options":options,
-                    "selection":{"model_id":"fake","voice_id":"default"},
+                    "data_dir":data_dir,"cache_dir":cache_dir,"provider_options":options,
                     "limits":{"max_text_code_points":100,"max_audio_bytes":max_audio_bytes,"synthesis_timeout_ms":3000},
-                    "accepted_delivery_modes":[delivery],"accepted_audio_formats":[format]
+                    "accepted_audio_deliveries":[{"mode":delivery_name,"format":format}]
                 }),
             )
             .unwrap(),
         )
         .await;
-        let initialized: InitializeResult = success(self.response("init").await);
+        let initialized: RuntimeInitializeResult = success(self.response("init").await);
         assert!(initialized.ready);
+        assert_eq!(initialized.audio_delivery.mode, delivery);
+        verify_utterance_schema_digest(
+            &initialized.utterance_options_schema,
+            &initialized.utterance_options_schema_digest,
+        )
+        .unwrap();
     }
 
     async fn initialize_management(&mut self, options: Value) {
@@ -123,16 +130,14 @@ impl Harness {
                 "init",
                 "session.initialize",
                 json!({
-                    "data_dir":data_dir,"cache_dir":cache_dir,"options":options,
-                    "selection":{"model_id":"fake","voice_id":"default"},
-                    "limits":{"max_text_code_points":100,"max_audio_bytes":1048576,"synthesis_timeout_ms":3000},
-                    "accepted_delivery_modes":["complete"],"accepted_audio_formats":["audio/wav;codec=pcm_s16le"]
+                    "data_dir":data_dir,"cache_dir":cache_dir,"provider_options":options
                 }),
             )
             .unwrap(),
         )
         .await;
-        let _: InitializeResult = success(self.response("init").await);
+        let initialized: ManagementInitializeResult = success(self.response("init").await);
+        assert!(initialized.ready);
     }
 
     async fn synthesize(&mut self, id: &str) -> Result<SynthesisTracker, HostError> {
@@ -187,7 +192,12 @@ async fn complete_delivery_is_reusable_and_bounded() {
     let mut host = Harness::spawn().await;
     let hello = host.hello("runtime").await;
     assert_eq!(hello.provider.slug, "fake");
-    assert!(hello.capabilities.cancellation);
+    assert!(
+        hello
+            .capabilities
+            .iter()
+            .any(|item| item == Capability::SYNTHESIS_CANCEL)
+    );
     host.initialize(DeliveryMode::Complete, json!({}), 1_048_576)
         .await;
     assert!(host.synthesize("one").await.unwrap().is_done());
@@ -372,10 +382,9 @@ async fn inspect_options_and_session_errors_are_strict() {
                 "bad-init",
                 "session.initialize",
                 json!({
-                    "data_dir":data_dir,"cache_dir":cache_dir,"options":{"unknown":true},
-                    "selection":{"model_id":"fake","voice_id":"default"},
+                    "data_dir":data_dir,"cache_dir":cache_dir,"provider_options":{"unknown":true},
                     "limits":{"max_text_code_points":100,"max_audio_bytes":1000,"synthesis_timeout_ms":1000},
-                    "accepted_delivery_modes":["complete"],"accepted_audio_formats":["audio/wav;codec=pcm_s16le"]
+                    "accepted_audio_deliveries":[{"mode":"complete","format":"audio/wav;codec=pcm_s16le"}]
                 }),
             )
             .unwrap(),
@@ -383,9 +392,135 @@ async fn inspect_options_and_session_errors_are_strict() {
         .await;
     assert_error(
         runtime.response("bad-init").await,
-        ErrorCode::INVALID_OPTIONS,
+        ErrorCode::INVALID_PROVIDER_OPTIONS,
     );
     runtime.shutdown().await;
+}
+
+#[tokio::test]
+async fn hello_rejects_identity_and_schema_profile_mismatches() {
+    let mut host = Harness::spawn().await;
+    host.send(
+        Request::new(
+            "wrong-provider",
+            "protocol.hello",
+            json!({
+                "protocol":"utterpipe.tts","versions":[2],"expected_provider":"not-fake",
+                "session":"runtime","utterance_schema_profiles":["utterpipe.utterance-options/1"],
+                "host":{"name":"tests","version":"1.0.0"}
+            }),
+        )
+        .unwrap(),
+    )
+    .await;
+    assert_error(
+        host.response("wrong-provider").await,
+        ErrorCode::PROVIDER_MISMATCH,
+    );
+    host.send(
+        Request::new(
+            "wrong-profile",
+            "protocol.hello",
+            json!({
+                "protocol":"utterpipe.tts","versions":[2],"expected_provider":"fake",
+                "session":"runtime","utterance_schema_profiles":["future/profile"],
+                "host":{"name":"tests","version":"1.0.0"}
+            }),
+        )
+        .unwrap(),
+    )
+    .await;
+    assert_error(
+        host.response("wrong-profile").await,
+        ErrorCode::UNSUPPORTED_SCHEMA_PROFILE,
+    );
+    host.hello("inspect").await;
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn runtime_negotiates_exact_pairs_in_host_preference_order() {
+    let mut host = Harness::spawn().await;
+    host.hello("runtime").await;
+    let data_dir = host.temporary.path().join("data");
+    let cache_dir = host.temporary.path().join("cache");
+    host.send(
+        Request::new(
+            "cartesian",
+            "session.initialize",
+            json!({
+                "data_dir":data_dir,"cache_dir":cache_dir,"provider_options":{},
+                "limits":{"max_text_code_points":100,"max_audio_bytes":1048576,"synthesis_timeout_ms":3000},
+                "accepted_audio_deliveries":[
+                    {"mode":"complete","format":"audio/pcm;codec=pcm_s16le"}
+                ]
+            }),
+        )
+        .unwrap(),
+    )
+    .await;
+    assert_error(host.response("cartesian").await, ErrorCode::INVALID_MESSAGE);
+    host.send(
+        Request::new(
+            "preferred",
+            "session.initialize",
+            json!({
+                "data_dir":data_dir,"cache_dir":cache_dir,"provider_options":{},
+                "limits":{"max_text_code_points":100,"max_audio_bytes":1048576,"synthesis_timeout_ms":3000},
+                "accepted_audio_deliveries":[
+                    {"mode":"incremental","format":"audio/pcm;codec=pcm_s16le"},
+                    {"mode":"complete","format":"audio/wav;codec=pcm_s16le"}
+                ]
+            }),
+        )
+        .unwrap(),
+    )
+    .await;
+    let initialized: RuntimeInitializeResult = success(host.response("preferred").await);
+    assert_eq!(initialized.audio_delivery.mode, DeliveryMode::Incremental);
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn utterance_options_are_validated_and_do_not_persist() {
+    let mut host = Harness::spawn().await;
+    host.hello("runtime").await;
+    host.initialize(DeliveryMode::Complete, json!({}), 1_048_576)
+        .await;
+    host.send(
+        Request::new(
+            "invalid-tone",
+            "synthesis.start",
+            json!({"text":"hello","utterance_options":{"tone":"unknown"}}),
+        )
+        .unwrap(),
+    )
+    .await;
+    assert_error(
+        host.response("invalid-tone").await,
+        ErrorCode::INVALID_UTTERANCE_OPTIONS,
+    );
+
+    async fn audio(host: &mut Harness, id: &str, options: Value) -> Vec<u8> {
+        host.send(
+            Request::new(
+                id,
+                "synthesis.start",
+                json!({"text":"hello","utterance_options":options}),
+            )
+            .unwrap(),
+        )
+        .await;
+        assert!(host.response(id).await.outcome.is_ok());
+        let frame = host.next().await;
+        assert_eq!(frame.kind, FrameKind::Audio);
+        frame.payload
+    }
+
+    let bright = audio(&mut host, "bright", json!({"tone":"bright"})).await;
+    let omitted = audio(&mut host, "omitted", json!({})).await;
+    assert_ne!(bright, omitted);
+    host.shutdown().await;
 }
 
 #[tokio::test]
@@ -395,26 +530,16 @@ async fn management_catalog_plan_apply_and_remove_have_exact_wrappers() {
     host.initialize_management(json!({})).await;
     host.send(
         Request::new(
-            "models",
-            "catalog.models",
-            json!({"scope":"all","refresh":false}),
-        )
-        .unwrap(),
-    )
-    .await;
-    let models: ModelsResult = success(host.response("models").await);
-    assert_eq!(models.models[0].id, "fake");
-    host.send(
-        Request::new(
             "voices",
-            "catalog.voices",
-            json!({"model_id":"fake","scope":"all","refresh":false}),
+            "catalog.items",
+            json!({"catalog_id":"voices","scope":"all","refresh":false,"limit":100}),
         )
         .unwrap(),
     )
     .await;
-    let voices: VoicesResult = success(host.response("voices").await);
-    assert_eq!(voices.voices[0].id, "default");
+    let voices: CatalogItemsResult = success(host.response("voices").await);
+    assert_eq!(voices.items[0].id, "neutral");
+    assert_eq!(voices.items[1].provider_options_patch["tone"], "bright");
     host.send(
         Request::new(
             "plan",
@@ -512,10 +637,6 @@ fn conformance_runner_passes_both_fake_delivery_modes() {
         .arg(FAKE)
         .arg("--expected-provider")
         .arg("fake")
-        .arg("--model-id")
-        .arg("fake")
-        .arg("--voice-id")
-        .arg("default")
         .arg("--delivery")
         .arg("both")
         .output()

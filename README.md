@@ -1,24 +1,28 @@
 # UtterPipe
 
-UtterPipe is a working name for a host-neutral process protocol connecting
-text-to-speech applications to independently installed TTS providers. Version
-1 uses strict framed JSON control messages and bounded PCM audio over inherited
-stdio pipes; it does not load provider code into a host process.
+UtterPipe is a host-neutral process protocol connecting text-to-speech
+applications to independently installed TTS providers. It uses framed JSON
+control messages and bounded binary audio over inherited stdio pipes; it does
+not load provider code into a host process.
 
 This repository contains:
 
-- [Protocol v1](docs/SPEC.md) defines the normative process and wire contract.
+- [Protocol v2](docs/SPEC.md) defines the normative process and wire contract.
+- [Withdrawn Protocol v1](docs/SPEC-v1-WITHDRAWN.md) is retained only for
+  historical review; do not implement or ship it.
 - [Build your first provider](docs/PROVIDER-GUIDE.md) gives the shortest
   implementation and conformance path.
 - [Provider specification template](docs/PROVIDER-SPEC-TEMPLATE.md) defines the
   decisions every provider repository must make explicitly.
 - [Distribution and wrapper design](docs/DISTRIBUTION.md) records how standalone
   hosts and providers fit into future editor and MCP-registry packaging.
+- [Future features and protocol impact](docs/FUTURE-FEATURES.md) tracks deferred
+  ideas and identifies which layer or future protocol change would own them.
 - the `utterpipe` Rust library, with framing, strict envelopes and shared wire
   types, PCM16 WAV validation, host synthesis sequencing, and fake-store
   primitives;
-- `utterpipe-fake`, a deterministic complete/incremental provider with no model
-  or network dependency;
+- `utterpipe-fake`, a deterministic complete/incremental provider with no
+  external engine or network dependency;
 - `utterpipe-conformance`, a reference host and smoke-conformance command;
 - golden and adversarial wire fixtures plus end-to-end and multi-process tests.
 
@@ -27,12 +31,16 @@ configuration, MCP, playback-device, or repository assumptions.
 
 ## Status
 
-The local implementation is usable for provider and host development. The
-specification and permissive first-party code use Apache-2.0; individual
-provider repositories may require different licenses. The `UtterPipe` name
-still requires clearance before a public release.
+Protocol v1 and the v0.1.0 binaries were withdrawn after review found that the
+wire contract incorrectly privileged model and voice selection. Protocol v2
+removes those fields, adds fixed and per-utterance provider options, and makes
+catalogs generic. The shared Rust types, deterministic fake provider, schema
+profile validator, and smoke-conformance runner implement v2. Other provider and
+host repositories are being updated separately; the current main branch is not
+yet a v2 release candidate.
 
-No compatibility promise applies before Protocol v1 is marked accepted.
+The specification and permissive first-party code use Apache-2.0; individual
+provider repositories may require different licenses.
 
 ## Install developer tools
 
@@ -41,12 +49,12 @@ scripts install `utterpipe-conformance` and `utterpipe-fake` for provider and
 host development; they do not install a TTS engine, voice, or Agent Speak
 runtime dependency.
 
-Tagged releases package `utterpipe-conformance` and `utterpipe-fake` for each
-supported desktop target together with checksums, corresponding source, and a
-CycloneDX SBOM. Release artifacts are unsigned unless their release notes state
-otherwise.
+Future v0.2.x releases will package `utterpipe-conformance` and
+`utterpipe-fake` for each supported desktop target together with checksums,
+corresponding source, and a CycloneDX SBOM. Release artifacts are unsigned
+unless their release notes state otherwise.
 
-Install the latest release with the repository scripts:
+After a v2 release is published, install it with the repository scripts:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/4piu/utterpipe/main/install.sh | sh
@@ -57,9 +65,10 @@ irm https://raw.githubusercontent.com/4piu/utterpipe/main/install.ps1 | iex
 ```
 
 The same one-line command handles initial installation, reinstallation, and
-updates. Run it again to verify and replace the executables with the current
-latest release. Stop running instances first, especially on Windows where an
-active executable may be locked.
+updates. Until v0.2.x exists, the scripts intentionally find no current stable
+release rather than install withdrawn v0.1.0 binaries. Stop running instances
+before an update, especially on Windows where an active executable may be
+locked.
 
 Remove the executables with:
 
@@ -83,49 +92,41 @@ cargo test --locked --all-targets
 cargo clippy --locked --all-targets --all-features -- -D warnings
 ```
 
-The fake provider also has small human-readable commands:
+The fake provider also has small human-readable diagnostic commands:
 
 ```console
 cargo run --bin utterpipe-fake -- info
 cargo run --bin utterpipe-fake -- doctor
-cargo run --bin utterpipe-fake -- models
-cargo run --bin utterpipe-fake -- voices
 ```
 
 Machine mode is exactly `utterpipe-fake protocol --stdio`. Standard output is
 reserved for frames in that mode.
 
-## Conformance smoke test
+## Smoke conformance
 
-Build the binaries, then give the runner an executable, its exact slug, and a
-valid installed model/voice selection:
+The checked-in v2 runner accepts provider options as one JSON object and
+negotiates exact delivery/format pairs:
 
 ```console
 cargo build --locked --bins
 target/debug/utterpipe-conformance \
   --provider target/debug/utterpipe-fake \
   --expected-provider fake \
-  --model-id fake \
-  --voice-id default \
+  --provider-options-json '{}' \
   --delivery both
 ```
 
-`complete` is the default because it is mandatory for every v1 provider. Use
-`--delivery incremental` or `both` only when the provider advertises genuine
-incremental output. V1 optionally carries raw PCM16, MP3, Ogg Opus, AAC, or
-FLAC; encoded bytes remain untouched by the provider and are validated and
-decoded by the host. Provider options can be supplied as one startup
-object with `--options-json '{"sample_rate_hz":24000}'`.
-Providers that require prepared assets can be tested against existing absolute
-roots with `--data-dir /absolute/data --cache-dir /absolute/cache`; the runner
-still never installs or downloads assets.
+V2 requires at least one complete delivery pair but no mandatory codec.
+Incremental is advertised only for genuine early output. Encoded bytes remain
+untouched by a relay provider and are validated and decoded by the consuming
+host.
 
-The command verifies direct spawning, handshake identity and capabilities,
-initialization negotiation, bounded synthesis sequencing and audio validation,
-clean shutdown, and process exit. The repository's full test suite additionally
-exercises malformed frames and JSON, cancellation, busy responses, partial
-incremental failure, EOF cleanup, exact management wrappers, atomic activation,
-shared runtime leases, and cross-process mutation exclusion.
+The smoke runner verifies direct spawning, the v2 handshake, schema digest and
+exact-pair negotiation, bounded synthesis and audio sequencing, and clean
+shutdown. The repository tests additionally cover generic management, atomic
+activation, shared runtime leases, cancellation, malformed control input, and
+adversarial framing. This is a useful baseline, not a certification program or
+a replacement for all cases listed in the protocol conformance section.
 
 ## Library map
 

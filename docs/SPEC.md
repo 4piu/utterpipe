@@ -1,304 +1,249 @@
-# UtterPipe TTS Provider Protocol v1
+# UtterPipe TTS Provider Protocol v2
 
-Status: locally implemented; public name and pre-release compatibility provisional
+Status: accepted design contract; implementation conformance pending
 Protocol identifier: `utterpipe.tts`
-Protocol major: `1`
+Protocol major: `2`
 Framing major: `1`
+Utterance-options schema profile: `utterpipe.utterance-options/1`
 
 ## 1. Purpose
 
 UtterPipe lets a TTS host execute an independently installed provider, send it
-text and startup-selected voice policy, receive bounded audio bytes, and manage
-provider-owned model assets without loading provider code into the host process.
+plain text and provider-owned options, receive bounded audio bytes, and perform
+explicit provider-owned asset management without loading provider code into the
+host process.
 
 This document is the normative host/provider contract. Provider repositories
-define engine-specific implementation details in a separate specification.
+define engine-specific details in a separate specification. The key words
+**MUST**, **MUST NOT**, **REQUIRED**, **SHOULD**, **SHOULD NOT**, and **MAY** are
+normative.
 
-The key words **MUST**, **MUST NOT**, **REQUIRED**, **SHOULD**, **SHOULD NOT**,
-and **MAY** are normative.
+Protocol v1 is withdrawn. V2 deliberately has no universal model or voice
+selection fields and no v1 migration messages.
 
-## 2. Scope
+## 2. Scope and design boundary
 
-Protocol v1 defines:
+Protocol v2 defines:
 
-- provider identity and capability negotiation;
+- provider identity and protocol-major negotiation;
 - one child process connected through inherited stdin/stdout pipes;
 - inspect, runtime, and management sessions;
-- strict framed JSON control messages and binary audio transfer;
-- one synthesis at a time with complete or optional incremental audio delivery;
+- framed JSON control messages and binary audio transfer;
+- fixed provider options and resolved per-utterance options;
+- exact delivery-mode/audio-format negotiation;
+- one synthesis at a time, with complete or incremental delivery;
 - optional cancellation;
-- read-only validation and catalogs;
-- two-phase preparation and removal;
-- provider data/cache ownership and safety requirements;
-- errors, limits, shutdown, and conformance behavior.
+- read-only validation and generic provider catalogs;
+- explicit plan/apply preparation and removal;
+- generic asset import;
+- storage, errors, shutdown, limits, and conformance behavior.
 
-Protocol v1 does not define:
+Protocol v2 does not define:
 
-- audio playback or output-device selection;
-- host configuration syntax;
-- an online provider registry or package catalog;
-- provider binary installation or update;
-- model-specific synthesis controls;
-- SSML;
-- codecs and containers other than the explicitly registered v1 formats;
-- concurrent synthesis;
-- a shared provider daemon;
-- remote IPC authentication;
-- a sandbox for provider native code.
+- host configuration syntax or agent authorization policy;
+- audio playback, decoding APIs, or output-device selection;
+- a provider registry, package installer, updater, or binary trust system;
+- SSML or a universal model, voice, language, style, or emotion field;
+- concurrent synthesis or audio-frame multiplexing;
+- a shared daemon, remote IPC, or native-code sandbox.
+
+The host owns generic policy: text bounds, caller authority, queueing, playback,
+decoded-audio limits, and output routing. The provider owns every engine- or
+service-specific setting. The host transports provider-owned option values but
+does not assign semantics to their keys.
 
 ## 3. Roles and terms
 
 **Host**
 : The application that discovers and starts a provider, owns policy, validates
-  output, and plays or otherwise consumes audio.
+  transport and decoded output, and consumes the audio.
 
 **Provider**
-: A directly executable adapter that implements this protocol and one TTS
-  engine or transport.
+: A directly executable adapter implementing this protocol and one engine or
+  transport.
 
-**Provider slug**
-: The stable lowercase identifier used in the executable name and handshake.
+**Provider options**
+: A user-controlled, provider-defined JSON object fixed for one initialized
+  process. It may contain model, voice, engine, endpoint, or credential values.
+
+**Utterance options**
+: A provider-defined JSON object applying to one synthesis request. Its
+  available properties are resolved during runtime initialization.
 
 **Runtime session**
-: A long-lived, read-mostly session used for health, synthesis, cancellation,
-  and shutdown.
+: A long-lived session for health, synthesis, cancellation, and shutdown.
 
 **Management session**
-: A short-lived session used for validation, catalogs, model/voice preparation,
-  explicit imports, removal, and diagnostics.
+: A short-lived session for validation, catalogs, preparation, import,
+  removal, and diagnostics.
 
 **Inspect session**
-: A side-effect-free identity/capability handshake. It does not initialize an
-  engine or inspect provider data.
-
-**Operational data**
-: Downloaded models, voice packs, imported voice presets, indexes, license
-  records, migrations, and caches. It is not user configuration.
+: A side-effect-free hello followed by shutdown. It does not initialize a
+  provider or inspect provider data.
 
 **Complete delivery**
-: The provider makes one complete, independently decodable audio result
-  available after synthesis finishes.
+: One complete, independently decodable audio result becomes available after
+  synthesis finishes.
 
 **Incremental delivery**
-: The provider makes sequential audio bytes available while synthesis is still
-  running. The bytes may be raw samples or part of a self-describing encoded
-  stream. This describes provider output timing, not whether either process
-  uses bounded buffers.
+: Sequential audio bytes become available while synthesis is still running.
+  Bounded buffers and playback prebuffering do not change this classification.
 
-**Prebuffer**
-: A bounded amount of incremental audio a host may retain before starting the
-  output device to reduce underruns. Prebuffering does not change incremental
-  delivery into complete delivery.
+**Artifact**
+: A provider-owned logical resource such as an engine model, voice pack,
+  imported preset, compiled cache, or another provider-defined asset.
 
 ## 4. Provider identity and executable contract
 
-### 4.1 Slug
-
-A provider slug MUST match:
-
-```text
-[a-z0-9][a-z0-9-]{0,62}[a-z0-9]
-```
-
-A one-character slug matching `[a-z0-9]` is also valid. Consecutive hyphens are
-allowed. Slugs are case-sensitive, lowercase only, and 1–64 ASCII characters.
-
-The conventional executable name is:
-
-```text
-utterpipe-<provider-slug>
-utterpipe-<provider-slug>.exe     # Windows
-```
-
-The executable name never contains the protocol or provider product version.
-Alternative implementations of the same engine SHOULD use a vendor-qualified
-slug rather than impersonating an existing provider slug.
-
-### 4.2 Required machine entry point
+A provider slug is 1–64 lowercase ASCII characters and MUST match either
+`[a-z0-9]` or `[a-z0-9][a-z0-9-]{0,62}[a-z0-9]`. The conventional executable
+name is `utterpipe-<slug>` or `utterpipe-<slug>.exe` on Windows.
 
 Every provider MUST accept exactly this machine entry point:
 
 ```text
-utterpipe-<provider> protocol --stdio
+utterpipe-<slug> protocol --stdio
 ```
 
-In this mode:
+In machine mode:
 
-- stdin and stdout MUST be opened as binary byte streams;
-- stdout MUST contain protocol frames only;
-- diagnostics MUST go to stderr;
-- the provider MUST NOT read a settings file other than engine-owned immutable
-  data needed after session initialization;
-- the provider MUST NOT infer persistent paths from the current directory;
-- spoken text MUST NOT appear in arguments, environment variables, diagnostics,
-  process titles, or temporary filenames.
+- stdin and stdout are binary byte streams;
+- stdout contains protocol frames only and diagnostics go to stderr;
+- the provider reads no mutable provider settings file;
+- provider paths come only from initialization;
+- spoken text and secrets never appear in arguments, environment variables,
+  diagnostics, process titles, or temporary filenames.
 
-Providers SHOULD also expose human-readable `info`, `doctor`, `models`,
-`voices`, and asset-management commands as applicable. Human commands are not
-part of the wire contract, but MUST use the same internal operations as machine
-management methods.
+Providers MAY expose human-readable commands. Those commands are outside the
+wire contract but MUST use the same validation and management implementation.
 
-### 4.3 Product version
+The provider reports a SemVer 2.0 product version. Changing the meaning,
+authority, or accepted domain of an existing utterance-option property is a
+provider SemVer-major change. Product and protocol versions are independent.
 
-The provider reports a SemVer 2.0 product version. It is independent of the
-protocol major and model versions.
+The expected slug check prevents accidental mismatches; it does not authenticate
+a native executable. Binary discovery and trust are host policy.
 
-## 5. Process and transport
+## 5. Process, framing, and limits
 
-The host starts one provider child with stdin, stdout, and stderr piped. The
-host MUST spawn the selected executable directly and MUST NOT use a shell.
+The host spawns the selected executable directly without a shell and pipes
+stdin, stdout, and stderr. It drains stdout and stderr concurrently and keeps
+draining discarded stderr after its retention limit is reached. A runtime
+process stays alive across repeated sequential synthesis until shutdown, stdin
+EOF, or forced termination; it has no idle timeout.
 
-The byte-stream contract is identical across operating systems. Unix anonymous
-pipes and Windows anonymous pipe handles are implementation details. A provider
-runtime that defaults to Windows text-mode stdio MUST explicitly enable binary
-mode before reading or writing protocol frames.
+Protocol major 2 continues to use framing major 1 and the `UTP1` magic. This
+allows protocol-major negotiation in `protocol.hello`; it is not v1 protocol
+compatibility.
 
-The host MUST drain stdout and stderr concurrently. It MUST continue draining
-and discarding stderr after its diagnostic retention limit is reached so the
-provider cannot deadlock on a full stderr pipe.
-
-One provider process belongs to one host session. A runtime process remains
-alive across repeated sequential synthesis requests until the host requests
-shutdown, closes stdin, or terminates it after a deadline; it MUST NOT impose an
-idle timeout. Inspect and management commands normally use separate short-lived
-processes. Protocol v1 has no reconnect, listener, shared daemon, or unrelated
-local client.
-
-## 6. Binary framing
-
-Every stdout and stdin message is one frame with a 12-byte header followed by
-the declared payload.
+Every message has a 12-byte header followed by its payload:
 
 | Offset | Size | Field | Value |
 | --- | ---: | --- | --- |
 | 0 | 4 | magic | ASCII `UTP1` |
 | 4 | 1 | kind | `0x01` control, `0x02` audio |
-| 5 | 1 | flags | `0x00` in v1 |
-| 6 | 2 | reserved | `0x0000` in v1 |
-| 8 | 4 | payload length | unsigned 32-bit big-endian integer |
+| 5 | 1 | flags | `0x00` |
+| 6 | 2 | reserved | `0x0000` |
+| 8 | 4 | length | unsigned 32-bit big-endian payload length |
 
-The payload length excludes the 12-byte header.
+A reader MUST use exact-length reads. Invalid magic, kind, flags, reserved
+bytes, a truncated frame, or a length above the applicable pre-allocation limit
+is fatal. EOF on a frame boundary means the peer exited.
 
-Requirements:
+Limits:
 
-- A reader MUST use exact-length reads and MUST NOT assume one OS read equals one
-  frame.
-- Unknown magic, kind, nonzero flags/reserved bytes, truncated headers,
-  truncated payloads, and lengths above the applicable limit are fatal protocol
-  errors.
-- A control payload MUST be between 2 bytes and 1,048,576 bytes inclusive.
-- An audio payload MUST be nonempty and no larger than the host-negotiated
-  `max_audio_bytes` or 268,435,456 bytes, whichever is smaller.
-- A receiver MUST validate the length before allocating the payload.
-- EOF on a frame boundary means the peer exited. EOF within a frame is a fatal
-  truncated-frame error.
+- control payload: 2–1,048,576 bytes;
+- complete audio frame: at most the negotiated `max_audio_bytes` and at most
+  268,435,456 bytes;
+- incremental audio frame: at most the negotiated `max_audio_bytes` and at most
+  1,048,576 bytes;
+- cumulative audio: at most the negotiated `max_audio_bytes`.
 
-### 6.1 Control payload
+After incremental delivery is selected, the host MUST change its framing
+allocation limit before reading audio payloads; rejecting an oversized frame
+after allocating the complete-result limit is nonconforming.
 
-A control payload is one UTF-8 JSON object without a byte-order mark or trailing
-non-whitespace bytes. Duplicate object keys are invalid. Protocol-defined JSON
-numbers MUST be integers in the exactly representable range
-`-(2^53-1)..(2^53-1)` unless a field says otherwise. Provider-defined values
-inside `options` MAY be finite IEEE-754 binary64 numbers when the provider's
-schema permits them; NaN and infinities are never valid JSON values.
+### 5.1 Control payload
 
-### 6.2 Audio payload
+A control payload is one UTF-8 JSON object without a BOM or trailing
+non-whitespace bytes. Duplicate keys are invalid. Protocol-defined numbers are
+integers in `-(2^53-1)..(2^53-1)` unless stated otherwise. Provider-defined
+numbers may be finite IEEE-754 binary64 values. NaN and infinities are invalid.
 
-An audio frame contains only audio bytes. It has no JSON, base64, request ID, or
-internal chunk header. Because v1 permits only one active synthesis, audio
-frames belong unambiguously to that request.
+### 5.2 Audio payload
 
-With complete delivery, a successful synthesis response declares the next
-frame's metadata and exact byte length. One audio frame MUST immediately follow
-that response. No other frame may be interleaved.
+An audio frame contains audio bytes only. It has no JSON, base64, request ID, or
+chunk header. Only one synthesis may be active, so the bytes are unambiguous.
 
-With incremental delivery, a `synthesis.audio_begin` event declares the audio
-format and MUST be immediately followed by the first audio frame. Further audio
-and control frames may alternate until the synthesis response terminates the
-request. A single incremental audio frame MUST NOT exceed 1,048,576 bytes, and
-cumulative transported audio MUST NOT exceed the negotiated `max_audio_bytes`.
+For complete delivery, one successful synthesis response is immediately
+followed by exactly one audio frame. For incremental delivery, a
+`synthesis.audio_begin` event is immediately followed by the first nonempty
+audio frame; later audio and control frames may alternate until the terminal
+response.
 
-For raw PCM, each frame contains consecutive interleaved little-endian signed
-PCM16 samples and its length MUST be a nonzero multiple of `channels * 2`. For
-an encoded stream, frame boundaries are arbitrary transport chunk boundaries:
-they have no container-page, packet, codec-frame, or seek semantics. The host
-MUST concatenate payloads exactly in order before or while decoding. A provider
-MUST NOT delay an incremental encoded stream merely to align codec boundaries
-or to accumulate the complete response.
+Raw PCM frames contain consecutive interleaved little-endian signed PCM16
+samples and have a length divisible by `channels * 2`. Encoded frame boundaries
+are arbitrary transport chunks. The host concatenates them exactly in order and
+does not infer codec packet boundaries from UtterPipe frames.
 
-Audio frames are provider-to-host only in v1.
+Audio frames are provider-to-host only.
 
-## 7. Control envelope
+## 6. Control envelopes and extensions
 
-### 7.1 Request
+Request:
+
+```json
+{"kind":"request","id":"req-1","method":"runtime.health","params":{}}
+```
+
+Success:
+
+```json
+{"kind":"response","id":"req-1","result":{}}
+```
+
+Error:
 
 ```json
 {
-  "kind": "request",
-  "id": "req-1",
-  "method": "runtime.health",
-  "params": {}
+  "kind":"response",
+  "id":"req-1",
+  "error":{"code":"invalid_provider_options","message":"option is invalid"}
 }
 ```
 
-### 7.2 Successful response
+Event:
 
 ```json
 {
-  "kind": "response",
-  "id": "req-1",
-  "result": {}
+  "kind":"event",
+  "event":"operation.progress",
+  "params":{"operation_id":"prepare-1","phase":"download","completed":1,"unit":"bytes"}
 }
 ```
 
-### 7.3 Error response
+Request IDs match `[A-Za-z0-9._-]{1,64}`. They are unique among outstanding
+requests in that direction and may be reused only after the prior request has a
+terminal response. Reusing an outstanding ID is fatal because a response would
+be ambiguous; the receiver closes the stream without responding.
 
-```json
-{
-  "kind": "response",
-  "id": "req-1",
-  "error": {
-    "code": "method_not_supported",
-    "message": "voice import is not supported"
-  }
-}
-```
+A response contains exactly one of `result` or `error` and repeats the request
+ID. Events have no request ID. Only the host sends requests. Only the provider
+sends responses and events.
 
-### 7.4 Event
+Receivers ignore unknown object members in otherwise understood envelopes,
+params, results, errors, and events. They reject malformed required members.
+Unknown methods receive `method_not_supported`. Unknown events are ignored when
+they do not violate required frame adjacency or ordering. Unknown capability
+strings and unknown audio-delivery pairs are ignored when a usable known pair
+also exists. A selected mode, format, session, schema profile, or other required
+enum value is closed and an unknown value is fatal.
 
-```json
-{
-  "kind": "event",
-  "event": "operation.progress",
-  "params": {
-    "operation_id": "prepare-1",
-    "phase": "download",
-    "completed": 1048576,
-    "total": 8388608,
-    "unit": "bytes"
-  }
-}
-```
+Null is not a substitute for omission unless a field explicitly permits it.
+Human-facing messages are concise and contain no secret, spoken text, stack
+trace, unrestricted path, or control character.
 
-Envelope requirements:
-
-- Request IDs MUST match `[A-Za-z0-9._-]{1,64}` and are unique among outstanding
-  requests in that direction.
-- A response MUST contain exactly one of `result` or `error` and MUST repeat the
-  request ID exactly.
-- Events do not have request IDs. An event associated with a long operation uses
-  the operation ID supplied by that operation.
-- Only the host sends requests in v1. Only the provider sends responses and
-  events.
-- Peers MUST ignore unknown object members inside an otherwise understood
-  message. They MUST reject an unknown envelope `kind`, malformed required
-  members, or an unknown request method with `method_not_supported`.
-- Null is not a substitute for an omitted optional field unless the field
-  explicitly permits null.
-- Human-facing messages MUST be concise, single-line when rendered, and contain
-  no secret, spoken text, stack trace, or unrestricted filesystem path.
-
-## 8. Session state machine
+## 7. Session state machine
 
 ```text
 spawned
@@ -309,941 +254,847 @@ spawned
   -> EOF / fatal error
 ```
 
-The first request MUST be `protocol.hello`. Before it succeeds, the provider
-MUST NOT access provider data, initialize an engine, make a network request, or
-perform a migration.
+The first request is `protocol.hello`. Before it succeeds, the provider does not
+access provider data, initialize an engine, use the network, or mutate state.
+Inspect permits only shutdown. Runtime and management require exactly one
+successful `session.initialize`; a second initialization is `invalid_state`.
 
-After hello:
+One ordinary operation may be active. While it is active, well-formed unrelated
+requests return `busy` promptly. Cancellation and shutdown remain responsive.
+Blocking inference or management work runs outside the protocol reader.
 
-- an inspect session permits only `session.shutdown`;
-- runtime and management sessions require exactly one successful
-  `session.initialize` before their mode-specific methods;
-- a second initialization is an `invalid_state` error;
-- a method from the wrong session is a `wrong_session` error;
-- after accepting shutdown, neither peer sends another request.
+Error precedence is:
 
-The provider MUST keep reading control frames while a runtime or management
-request is outstanding. Method availability remains state-dependent:
+1. fatal frame, envelope, or duplicate-ID errors;
+2. valid shutdown or cancellation handling;
+3. `busy` for another operation while work is active;
+4. state and session checks;
+5. method and parameter checks;
+6. provider operation validation.
 
-- `synthesis.cancel` is accepted only for an active synthesis when advertised;
-- `session.shutdown` is accepted after hello in every session state, including
-  while synthesis or a management mutation is active;
-- every other request received while an operation is active returns `busy`
-  promptly rather than being queued or processed concurrently.
+## 8. Handshake
 
-A blocking engine or installer therefore runs outside the protocol-reader
-execution path. Shutdown during active work follows section 15: the provider
-cooperatively cancels and makes mutations recoverable before responding. If it
-cannot do so within host policy, the host may terminate the process.
-
-## 9. Handshake
-
-### 9.1 `protocol.hello`
-
-Request:
+### 8.1 `protocol.hello`
 
 ```json
 {
-  "kind": "request",
-  "id": "hello",
-  "method": "protocol.hello",
-  "params": {
-    "protocol": "utterpipe.tts",
-    "versions": [1],
-    "expected_provider": "pocket-tts",
-    "session": "runtime",
-    "host": {
-      "name": "example-host",
-      "version": "0.1.0"
-    }
+  "kind":"request",
+  "id":"hello",
+  "method":"protocol.hello",
+  "params":{
+    "protocol":"utterpipe.tts",
+    "versions":[2],
+    "expected_provider":"pocket-tts",
+    "session":"runtime",
+    "utterance_schema_profiles":["utterpipe.utterance-options/1"],
+    "host":{"name":"example-host","version":"0.2.0"}
   }
 }
 ```
 
-`versions` is ordered by host preference. `session` is `inspect`, `runtime`, or
-`management`.
+`versions` and `utterance_schema_profiles` are ordered by host preference. The
+provider selects the first offered value it supports. It does not select the
+numerically highest value unless that value appears first. No common protocol
+or profile returns `unsupported_protocol` or `unsupported_schema_profile`.
 
 Successful result:
 
 ```json
 {
-  "protocol": "utterpipe.tts",
-  "version": 1,
-  "provider": {
-    "slug": "pocket-tts",
-    "name": "Pocket TTS provider",
-    "vendor": "UtterPipe contributors",
-    "version": "0.1.0"
+  "protocol":"utterpipe.tts",
+  "version":2,
+  "framing":"UTP1",
+  "provider":{
+    "slug":"pocket-tts",
+    "name":"Pocket TTS provider",
+    "vendor":"UtterPipe contributors",
+    "version":"0.2.0"
   },
-  "capabilities": {
-    "synthesis": true,
-    "cancellation": true,
-    "model_catalog": true,
-    "voice_catalog": true,
-    "prepare": true,
-    "remove": true,
-    "voice_import": true
-  },
-  "delivery_modes": ["complete", "incremental"],
-  "audio_formats": [
-    "audio/wav;codec=pcm_s16le",
-    "audio/pcm;codec=pcm_s16le",
-    "audio/mpeg",
-    "audio/ogg;codecs=opus",
-    "audio/aac",
-    "audio/flac"
+  "capabilities":[
+    "synthesis",
+    "synthesis.cancel",
+    "catalog",
+    "prepare",
+    "remove",
+    "asset.import"
   ],
-  "options_schema": {
-    "$schema": "https://json-schema.org/draft/2020-12/schema",
-    "type": "object",
-    "additionalProperties": false,
-    "properties": {}
-  }
+  "audio_deliveries":[
+    {"mode":"complete","format":"audio/wav;codec=pcm_s16le"},
+    {"mode":"incremental","format":"audio/pcm;codec=pcm_s16le"}
+  ],
+  "utterance_schema_profile":"utterpipe.utterance-options/1",
+  "provider_options_schema":{
+    "$schema":"https://json-schema.org/draft/2020-12/schema",
+    "type":"object",
+    "additionalProperties":false,
+    "properties":{}
+  },
+  "management_options_schema":{
+    "$schema":"https://json-schema.org/draft/2020-12/schema",
+    "type":"object",
+    "additionalProperties":false,
+    "properties":{}
+  },
+  "catalogs":[],
+  "import_kinds":[]
 }
 ```
 
 Requirements:
 
-- The provider MUST choose one offered protocol major or return
-  `unsupported_protocol`.
-- Every shown provider identity field, capability boolean, `delivery_modes`,
-  and `audio_formats` member is required in a v1 hello result. Unknown
-  additional members are ignored under the compatibility rules in section 19.
-- The returned slug MUST equal `expected_provider`. A mismatch is fatal and the
-  host MUST NOT initialize the session.
-- `synthesis` MUST be true for a conforming TTS provider.
-- Every provider MUST advertise `complete` delivery and
-  `audio/wav;codec=pcm_s16le`.
-- A provider MAY also advertise `incremental` delivery. If it does, it MUST
-  advertise at least one compatible incremental format and emit bytes before
-  synthesis finishes whenever its engine or upstream transport makes them
-  available. It MUST NOT accumulate the whole result merely to divide it into
-  frames afterward.
-- Protocol v1 registers these exact, case-sensitive format strings and delivery
-  combinations:
+- provider identity members, capabilities, audio deliveries, both fixed-option
+  schemas, and the selected utterance schema profile are required;
+- the provider rejects an `expected_provider` mismatch with `provider_mismatch`;
+  the host independently treats a returned mismatch as fatal;
+- `synthesis` is required;
+- the provider advertises at least one registered complete delivery pair;
+- capability strings are promises for their complete method family;
+- hello is local, side-effect-free, and network-free.
 
-  | Format | Payload | Complete | Incremental | Sample metadata |
-  | --- | --- | --- | --- | --- |
-  | `audio/wav;codec=pcm_s16le` | self-describing PCM16 RIFF/WAVE | yes | no | required |
-  | `audio/pcm;codec=pcm_s16le` | raw interleaved PCM16LE | no | yes | required |
-  | `audio/mpeg` | self-describing MP3 stream | yes | yes | omitted |
-  | `audio/ogg;codecs=opus` | self-describing Ogg Opus stream | yes | yes | omitted |
-  | `audio/aac` | self-describing AAC stream | yes | yes | omitted |
-  | `audio/flac` | self-describing FLAC stream | yes | yes | omitted |
+Known capability strings are `synthesis`, `synthesis.cancel`, `catalog`,
+`prepare`, `remove`, and `asset.import`. A provider advertising `catalog` has at
+least one catalog descriptor. A provider advertising `asset.import` has at
+least one import-kind descriptor.
 
-  Unknown strings and unregistered delivery/format pairs are incompatible in
-  protocol v1.
-- Capability booleans are promises. A method advertised as supported MUST NOT
-  later return `method_not_supported` in a valid session.
-- Hello itself is side-effect-free and network-free.
-- `options_schema` is the optional exact member for a provider's startup-option
-  schema. When present it MUST be a JSON Schema Draft 2020-12 object, no larger
-  than 262,144 encoded bytes, with no remote `$ref`. It describes the option
-  schema version returned by successful initialization. Providers still MUST
-  validate options themselves; hosts need not implement the schema language.
+### 8.2 Registered audio deliveries
+
+Each `audio_deliveries` member is one exact supported pair. Independent mode and
+format lists are forbidden because they imply unsupported Cartesian products.
+
+| Format | Payload | Complete | Incremental | Sample metadata |
+| --- | --- | --- | --- | --- |
+| `audio/wav;codec=pcm_s16le` | PCM16 RIFF/WAVE | yes | no | required |
+| `audio/pcm;codec=pcm_s16le` | raw interleaved PCM16LE | no | yes | required |
+| `audio/mpeg` | MP3 byte stream | yes | yes | omitted |
+| `audio/ogg;codecs=opus` | Ogg Opus byte stream | yes | yes | omitted |
+| `audio/aac` | ADTS AAC byte stream | yes | yes | omitted |
+| `audio/flac` | native FLAC byte stream | yes | yes | omitted |
+
+No codec is mandatory. A provider may remain a small compressed-audio relay.
+The host offers only pairs it can consume. Adding another pair within protocol
+major 2 requires registration by this specification; private strings are not
+selected by conforming generic hosts.
+
+### 8.3 Fixed-option schemas
+
+`provider_options_schema` describes complete runtime configuration.
+`management_options_schema` describes the partial configuration accepted when
+catalog or management operations are needed to finish setup. The management
+schema MUST accept `{}`. Providers that need no partial form return the same
+closed shape with runtime-required members made optional.
+
+Both are JSON Schema Draft 2020-12 objects with a closed object root. Each is at
+most 262,144 UTF-8 bytes and nesting depth 16. Remote `$ref` is forbidden and no
+host or provider fetches `$schema` or `$ref`. Local references are permitted.
+Hosts may use these schemas for diagnostics or UI but need not implement the
+full dialect. Providers perform authoritative validation.
+
+Secret properties use `writeOnly: true`, have no default or example, and are
+never returned in diagnostics, catalog patches, results, or logs. Protocol v2
+permits a host to transport a secret value inside `provider_options`; secret
+storage and secret references remain host policy.
+
+## 9. Utterance-options schema profile
+
+Every successful runtime initialization returns one resolved schema using
+`utterpipe.utterance-options/1`, even if it has no properties. The profile is a
+projection-safe subset of JSON Schema Draft 2020-12.
+
+The root contains only `$schema`, `type`, `additionalProperties`,
+`maxProperties`, and `properties`, with these exact invariants:
+
+- `type` is `object`;
+- `additionalProperties` is `false`;
+- `maxProperties` is at most 64;
+- `properties` contains at most 64 members;
+- `required` is absent, so `{}` is valid;
+- property names match `[a-z][a-z0-9_]{0,63}`.
+
+Each property is a self-contained schema. `$id`, `$ref`, `$dynamicRef`, `allOf`,
+`anyOf`, `oneOf`, `not`, `if`, `then`, `else`, `dependentRequired`,
+`dependentSchemas`, `pattern`, `patternProperties`, `propertyNames`,
+`unevaluatedProperties`, and `unevaluatedItems` are forbidden.
+
+Allowed value types are `boolean`, `integer`, `number`, `string`, `array`, and
+`object`; a schema names exactly one type and null is forbidden. Allowed
+validation keywords are:
+
+- every type: `type`, `enum`, `default`, `examples`, `title`, `description`;
+- integer/number: `minimum`, `maximum`, `exclusiveMinimum`,
+  `exclusiveMaximum`, `multipleOf`;
+- string: `minLength`, `maxLength`;
+- array: `items`, `minItems`, `maxItems`, `uniqueItems`;
+- object: `properties`, `required`, `minProperties`, `maxProperties`, and
+  `additionalProperties` fixed to `false`.
+
+A top-level property additionally contains the required `x-utterpipe`
+annotation object defined below.
+
+Nested arrays and objects use the same subset. Maximum schema nesting is 6.
+Every integer or number schema declares a finite lower and upper bound using
+`minimum`/`exclusiveMinimum` and `maximum`/`exclusiveMaximum` respectively.
+Every string schema declares `maxLength` no larger than 4,096. Every array
+declares one `items` schema and `maxItems` no larger than 64. Every object
+declares `maxProperties` no larger than 32 and rejects unknown members. An enum
+has at most 256 values, each valid under the surrounding schema. Examples and
+defaults are annotations only; a host never inserts them into an omitted
+request.
+
+Each top-level property requires `title`, `description`, and this extension:
+
+```json
+{
+  "x-utterpipe":{
+    "default_behavior":"Omission uses the configured speaking speed.",
+    "use_when":"Use when the requested delivery should be faster or slower.",
+    "omit_when":"Omit when the configured pace is suitable.",
+    "unit":"ratio",
+    "effects":["Higher values may reduce intelligibility."]
+  }
+}
+```
+
+`title` is at most 80 Unicode code points. `description`, `default_behavior`,
+`use_when`, and `omit_when` are each at most 512. `unit` is optional and at most
+32. `effects` contains at most eight strings of at most 256 code points.
+`examples` contains at most four values. Annotation strings are plain text,
+contain no URL or control characters other than ordinary whitespace, and discuss
+only synthesis behavior. They do not direct tool use, alter host policy, or
+contain remotely sourced catalog text.
+
+The entire schema is at most 65,536 UTF-8 bytes. The canonical digest is
+`sha256:<lowercase-hex>`, calculated over the RFC 8785 JSON Canonicalization
+Scheme UTF-8 representation. The host verifies the digest.
+
+For a runtime process, the resolved schema and digest never change. A host that
+restarts a provider within one live tool/server session compares the entire
+schema and digest with startup; a mismatch fails closed rather than silently
+changing caller authority.
 
 ## 10. Initialization
 
-### 10.1 `session.initialize`
-
-Request:
+### 10.1 Runtime `session.initialize`
 
 ```json
 {
-  "kind": "request",
-  "id": "init",
-  "method": "session.initialize",
-  "params": {
-    "data_dir": "/absolute/provider/data",
-    "cache_dir": "/absolute/provider/cache",
-    "options": {},
-    "selection": {
-      "model_id": "english",
-      "voice_id": "alba"
-    },
-    "limits": {
-      "max_text_code_points": 500,
-      "max_audio_bytes": 268435456,
-      "synthesis_timeout_ms": 120000
-    },
-    "accepted_delivery_modes": ["incremental", "complete"],
-    "accepted_audio_formats": [
-      "audio/flac",
-      "audio/aac",
-      "audio/ogg;codecs=opus",
-      "audio/mpeg",
-      "audio/pcm;codec=pcm_s16le",
-      "audio/wav;codec=pcm_s16le"
-    ]
-  }
+  "data_dir":"/absolute/provider/data",
+  "cache_dir":"/absolute/provider/cache",
+  "provider_options":{
+    "model":"gpt-4o-mini-tts",
+    "voice":"coral"
+  },
+  "limits":{
+    "max_text_code_points":500,
+    "max_audio_bytes":268435456,
+    "synthesis_timeout_ms":120000
+  },
+  "accepted_audio_deliveries":[
+    {"mode":"incremental","format":"audio/mpeg"},
+    {"mode":"complete","format":"audio/mpeg"}
+  ]
 }
 ```
 
-Successful result:
+Success:
 
 ```json
 {
-  "ready": true,
-  "delivery_mode": "incremental",
-  "audio_format": "audio/pcm;codec=pcm_s16le",
-  "options_schema_version": 1
+  "ready":true,
+  "audio_delivery":{"mode":"incremental","format":"audio/mpeg"},
+  "utterance_options_schema":{
+    "$schema":"https://json-schema.org/draft/2020-12/schema",
+    "type":"object",
+    "additionalProperties":false,
+    "maxProperties":64,
+    "properties":{}
+  },
+  "utterance_options_schema_digest":"sha256:<64-lowercase-hex>"
 }
 ```
 
-Requirements:
+Runtime requirements:
 
-- Paths MUST be absolute Unicode strings and MUST NOT name the same directory.
-- `options` MUST be a JSON object. A host mapping from TOML MUST restrict values
-  to strings, booleans, finite numbers, arrays, and tables; TOML date/time values
-  are not permitted.
-- Unknown or invalid provider options MUST produce `invalid_options`; they MUST
-  NOT be silently ignored.
-- `options` is the extensibility point for engine- or transport-specific
-  controls such as speed, pitch, sampling strategy, inference steps, thread
-  count, or a provider-supported output sample rate. Each provider specification
-  defines exact names, units, ranges, interactions, and defaults.
-- The host transports provider options and MAY use the advertised schema for
-  diagnostics or UI, but it does not assign semantics to their keys. Options are
-  fixed for the initialized session and cannot be overridden by
-  `synthesis.start` in v1.
-- An output sample-rate option is an engine policy, not an output-device
-  identifier or guarantee. The provider reports the actual sample rate with
-  every result, and the host remains responsible for adapting it to the active
-  device. A host MUST NOT invent or inject an opaque provider option based on a
-  device configuration.
-- Runtime selection fields MUST be nonempty. A management provider MAY accept an
-  empty model or voice only when the requested management method does not need
-  it.
-- The accepted arrays are ordered independently by host preference. A provider
-  MUST choose one offered delivery mode and one offered audio format that form
-  a registered compatible pair from section 9. A host MUST support and accept
-  the pair it offers; negotiation is not a request for provider-side transcoding
-  unless the provider's own specification promises that behavior.
-- A successful initialization MUST return `ready: true` and a positive integer
-  `options_schema_version`. This is the provider-defined version of the option
-  schema used for the initialized session and, when `options_schema` was
-  advertised, MUST identify that schema. Readiness failures are error responses
-  rather than `ready: false` results.
-- Initialization MUST NOT download, update, accept a license, contact a remote
-  service, synthesize, or mutate `data_dir`.
-- A provider specification MAY declare an unavoidable bounded, reconstructible
-  engine cache that initialization materializes below `cache_dir`. The provider
-  MUST publish it atomically and safely for concurrent instances. Other cache
-  mutation belongs to explicit management operations.
-- Runtime initialization MAY load already-installed model data. Missing or
-  incompatible assets return `model_missing`, `voice_missing`, or
-  `engine_unavailable`, with an actionable but non-secret message.
-- A runtime session MUST treat provider data as read-only after initialization.
+- `provider_options` is valid against the complete provider schema; unknown or
+  invalid values return `invalid_provider_options`;
+- there is no separate model, voice, or selection object;
+- the accepted delivery list is ordered by host preference and contains unique
+  pairs advertised by the provider;
+- the provider selects the first pair it supports and returns that exact pair;
+- provider options cannot change the selected wire pair;
+- the resolved utterance schema depends only on provider code and initialized
+  local configuration, not a network response;
+- readiness failures are errors, never `ready:false`.
 
-Session-specific initialization rules:
+### 10.2 Management `session.initialize`
 
-| Session or next management method | Initialized model ID | Initialized voice ID | Audio negotiation |
-| --- | --- | --- | --- |
-| `inspect` | no initialization occurs | no initialization occurs | no initialization occurs |
-| `runtime` | required | required | selects the exact pair used for synthesis |
-| `provider.validate` | required | required | compatibility pair only |
-| `catalog.models` | optional | optional | compatibility pair only |
-| `catalog.voices` | optional; method `model_id` is authoritative | optional | compatibility pair only |
-| `prepare.plan` / `prepare.apply` | required | required when the provider prepares a selected voice | compatibility pair only |
-| `remove.plan` / `remove.apply` | optional; method artifact IDs are authoritative | optional | compatibility pair only |
-| `voice.import` | required when embeddings are model-specific | optional; method `requested_id` is authoritative | compatibility pair only |
+```json
+{
+  "data_dir":"/absolute/provider/data",
+  "cache_dir":"/absolute/provider/cache",
+  "provider_options":{"base_url":"https://api.example.invalid/v1"}
+}
+```
 
-A host knows the one management operation it is starting and MUST populate the
-selection fields according to this table. A provider MUST accept empty strings
-where the table says optional and MUST NOT reinterpret them as a default
-runtime selection. Management sessions still send both accepted arrays and
-select one advertised registered pair so host/provider compatibility is checked;
-management methods emit no audio and the pair does not alter a later runtime
-session. A host SHOULD offer complete PCM16 WAV in management sessions because
-every conforming provider supports it.
+Success is `{"ready":true}`. Management has no synthesis limits, delivery
+offer, audio selection, or utterance schema. Options validate against the
+management schema. Individual methods may return `incomplete_provider_options`
+with bounded missing-property paths when more context is required.
 
-## 11. Runtime methods
+### 10.3 Common initialization rules
+
+Paths are absolute Unicode strings. Data and cache roots are distinct,
+non-nested directories. The host creates private roots; both sides reject roots
+that resolve to the same location. Provider options contain JSON strings,
+booleans, finite numbers, arrays, objects, and null only where the fixed schema
+expressly permits it; TOML date/time values are not transported.
+
+Initialization is local and does not download, update, accept a license,
+contact a remote service, synthesize, or mutate `data_dir`. A provider
+specification may declare a bounded reconstructible engine cache atomically
+materialized below `cache_dir`; no other mutation is allowed.
+
+Runtime initialization may load installed data. Missing configured artifacts
+return `resource_missing`. A runtime treats provider data as read-only.
+
+## 11. Runtime methods and option semantics
 
 ### 11.1 `runtime.health`
 
-Params are `{}`. A healthy initialized runtime returns:
-
-```json
-{"status":"ready"}
-```
-
-Health MUST be local, read-only, network-free, and must not synthesize.
+Params are `{}`. A healthy initialized runtime returns `{"status":"ready"}`.
+Health is local, read-only, network-free, and does not synthesize.
 
 ### 11.2 `synthesis.start`
 
-Request params:
-
 ```json
 {
-  "text": "The build is complete."
+  "text":"The build is complete.",
+  "utterance_options":{"speed":1.15}
 }
 ```
 
-The text is plain UTF-8 text. V1 has no per-call model, voice, path, URL, style,
-credential, output device, arbitrary engine option, or SSML field. The provider
-uses the initialized selection and options.
+`text` is plain UTF-8. `utterance_options` is optional; omission equals `{}`.
+Its encoded object is at most 65,536 bytes, nesting depth 6, and at most 64
+top-level members. The provider validates it against the resolved schema before
+starting inference, making a network request, incurring a billable action, or
+emitting audio. Failure returns `invalid_utterance_options` with optional
+redacted JSON-pointer paths.
 
-The host MUST enforce `max_text_code_points` before sending. The provider MUST
-verify it independently. Code points mean Unicode scalar values, not bytes or
-grapheme clusters. NUL is allowed as JSON text but a provider MAY reject it with
-`invalid_text` if its engine cannot represent it safely.
+For each top-level option:
 
-Only one `synthesis.start` may be outstanding. Another receives `busy`.
+- omission uses the initialized provider value or provider default;
+- presence atomically replaces that one option for this request;
+- nested values are not recursively merged;
+- null is invalid under schema profile 1;
+- a request never changes a later request or persistent state.
 
-#### 11.2.1 Complete delivery
+If a name appears in both fixed and utterance schemas, it has the same type,
+unit, and meaning. Options requiring reinitialization appear only in the fixed
+schema. A resource selector exposed per utterance is a closed enum of resources
+already ready for use. Utterance options never change endpoint, credentials,
+headers, proxy/TLS policy, filesystem authority, wire audio pair, installation,
+download, removal, or license state.
 
-Successful response:
+Only one synthesis is outstanding. Another receives `busy`.
+
+## 12. Audio delivery
+
+### 12.1 Complete
+
+The provider waits until the full result is ready and sends a successful
+response immediately followed by exactly one audio frame:
 
 ```json
 {
-  "kind": "response",
-  "id": "synth-1",
-  "result": {
-    "audio": {
-      "format": "audio/wav;codec=pcm_s16le",
-      "byte_length": 88244,
-      "sample_rate_hz": 44100,
-      "channels": 1
-    }
+  "audio":{
+    "format":"audio/wav;codec=pcm_s16le",
+    "byte_length":88244,
+    "sample_rate_hz":44100,
+    "channels":1
   }
 }
 ```
 
-The provider MUST immediately write one audio frame whose payload length equals
-`byte_length`. It MUST NOT emit the successful response until all audio is ready
-to write. A synthesis failure produces an error response and no audio frame.
+The format equals the negotiated pair. For PCM WAV, sample rate and channels are
+required; the container is internally consistent PCM16 RIFF/WAVE, one or two
+channels, 8,000–96,000 Hz. For encoded formats, sample rate and channels are
+omitted and the provider relays the encoded stream without decoding or rewriting.
 
-For `audio/wav;codec=pcm_s16le`, `sample_rate_hz` and `channels` are required and
-the WAV container MUST:
+### 12.2 Incremental
 
-- be RIFF/WAVE with little-endian signed 16-bit PCM;
-- use one or two channels;
-- use a sample rate between 8,000 and 96,000 Hz inclusive;
-- contain finite, internally consistent sizes;
-- fit within the negotiated byte limit.
-
-For `audio/mpeg`, `audio/ogg;codecs=opus`, `audio/aac`, or `audio/flac`,
-`sample_rate_hz` and `channels` MUST be omitted because the stream is
-self-describing. The provider relays the encoded entity-body bytes without
-decoding, codec parsing, or rewriting. The complete result still uses exactly
-one audio frame.
-
-The host MUST treat all metadata and payload bytes as untrusted. Its decoder
-performs the one authoritative signature, container, codec, channel, sample
-rate, malformed/truncated-stream, decoded-duration, and decoded-queue
-validation pass. The provider still enforces its upstream transport and wire
-byte limits; duplicated byte counting across the process boundary is required.
-
-#### 11.2.2 Incremental delivery
-
-For raw PCM, the provider first sends this event when the first samples are
-ready:
+When the first bytes are ready, the provider sends `synthesis.audio_begin`
+immediately followed by the first audio frame:
 
 ```json
 {
-  "kind": "event",
-  "event": "synthesis.audio_begin",
-  "params": {
-    "request_id": "synth-1",
-    "format": "audio/pcm;codec=pcm_s16le",
-    "sample_rate_hz": 24000,
-    "channels": 1
+  "request_id":"synth-1",
+  "format":"audio/pcm;codec=pcm_s16le",
+  "sample_rate_hz":24000,
+  "channels":1
+}
+```
+
+Raw PCM begin metadata is required and fixed for the request. Encoded begin
+events omit it. After the final frame, the provider sends the terminal response:
+
+```json
+{
+  "audio":{
+    "format":"audio/pcm;codec=pcm_s16le",
+    "byte_length":96000,
+    "sample_rate_hz":24000,
+    "channels":1,
+    "frame_count":8
   }
 }
 ```
 
-The first audio frame MUST immediately follow this event. Later audio frames
-contain consecutive samples in playback order. The sample rate and channel
-count are fixed for the request, use the same ranges as complete delivery, and
-MUST NOT change between frames.
+Byte and frame counts exactly match sent payloads. No audio follows the terminal
+response. Dividing an already completed result into chunks is not incremental
+generation.
 
-After the final audio frame, the provider sends the terminal response:
+### 12.3 Validation ownership
 
-```json
-{
-  "kind": "response",
-  "id": "synth-1",
-  "result": {
-    "audio": {
-      "format": "audio/pcm;codec=pcm_s16le",
-      "byte_length": 96000,
-      "sample_rate_hz": 24000,
-      "channels": 1,
-      "frame_count": 8
-    }
-  }
-}
-```
+The provider enforces upstream transport status, content type where applicable,
+wire byte bounds, and declared format selection. The host treats metadata and
+bytes as untrusted. The host's actual playback/consumer decoder performs the one
+authoritative signature, container, codec, sample-rate, channel, malformed or
+truncated stream, decoded-duration, and decoded-queue validation pass.
 
-`byte_length` is the cumulative audio payload length and `frame_count` is the
-number of audio frames. Both MUST exactly match what was sent. No audio frame
-may follow the terminal response.
+For incremental encoded delivery, the host bounds encoded and decoded queues
+separately. It may prebuffer decoded samples. A partial-output failure stops and
+discards queued output; it is not automatically retried because speech already
+heard cannot be rolled back.
 
-For `audio/mpeg`, `audio/ogg;codecs=opus`, `audio/aac`, or `audio/flac`, the
-corresponding begin event is:
+## 13. Cancellation
+
+`synthesis.cancel` is available only when advertised:
 
 ```json
-{
-  "kind": "event",
-  "event": "synthesis.audio_begin",
-  "params": {
-    "request_id": "synth-1",
-    "format": "audio/ogg;codecs=opus"
-  }
-}
+{"request_id":"synth-1"}
 ```
 
-Its terminal `audio` object contains `format`, `byte_length`, and
-`frame_count`; `sample_rate_hz` and `channels` MUST be omitted. Encoded audio
-frames are arbitrary nonempty consecutive byte ranges of the one stream. The
-provider's HTTP client, when applicable, removes HTTP transfer framing; it MUST
-relay only entity-body bytes and MUST NOT interpret UtterPipe frames as codec
-boundaries.
+Malformed params return `invalid_message`. If the target is not active because
+its terminal response has already been written, result is `{"accepted":false}`.
+For an active target, including one already cancelling, result is
+`{"accepted":true}`.
 
-A host MAY retain a bounded prebuffer before opening or feeding the output
-device. For encoded delivery it MUST use a bounded encoded-input queue feeding
-one decoder and a separate bounded decoded-PCM queue feeding playback. A
-duration-based prebuffer, including the recommended 200 ms default, is measured
-from decoded samples. The host MUST validate every protocol frame, enforce the
-cumulative transported-byte and deadline limits, and enforce independent
-decoded-duration and queue limits. Pipe backpressure and the host's prebuffer
-policy are transport/playback behavior, not delivery-mode changes.
+The stdout order is the race linearization rule. If cancellation is accepted:
 
-If synthesis fails after `synthesis.audio_begin`, the provider sends a terminal
-error response and no further audio. The host stops and discards queued samples;
-audio already heard cannot be rolled back. The host MUST NOT automatically
-retry a partially delivered synthesis because that would repeat speech.
+1. the provider stops writing audio;
+2. it sends the cancel response;
+3. no audio frame appears after that response;
+4. the original synthesis ends with `cancelled` after the cancel response.
 
-### 11.3 `synthesis.cancel`
+If terminal success or failure was written first, cancellation is false and the
+terminal result wins. The host stops local playback when it requests cancel and
+drains/discards already-piped bytes. When cancellation exceeds host grace, the
+host may terminate the provider and start a fresh process for later work.
 
-Available only when `cancellation` is true.
+## 14. Generic catalogs and read-only management
 
-```json
-{
-  "request_id": "synth-1"
-}
-```
+Management read methods do not mutate provider data. Except for an explicit
+catalog refresh, they do not use the network.
 
-Result:
-
-```json
-{"accepted":true}
-```
-
-If cancellation succeeds, the original synthesis request returns `cancelled`.
-For complete delivery, no audio frame is sent. For incremental delivery, the
-host stops local playback as soon as cancellation is requested and drains and
-discards any audio already in the pipe. The provider emits no newly generated
-audio after accepting cancellation.
-
-The provider answers the cancellation request with `{"accepted":true}`, then
-sends the original request's terminal `cancelled` error when engine work has
-stopped. `accepted` means cancellation was requested, not that the engine has
-already stopped. If the target already completed, return
-`{"accepted":false}`. A provider MUST reach a terminal response promptly.
-
-When cancellation is unsupported or exceeds the host's grace period, the host
-MAY terminate the provider process and start a fresh runtime for later work.
-
-## 12. Read-only management methods
-
-These methods require a management session. They MUST NOT mutate provider data.
-Except where `refresh` is explicitly true, they MUST NOT use the network.
-
-### 12.1 `provider.validate`
+### 14.1 `provider.validate`
 
 Params are `{}`. Result:
 
 ```json
-{
-  "status": "ready",
-  "issues": []
-}
+{"status":"ready","issues":[]}
 ```
 
-`status` is `ready`, `incomplete`, or `unavailable`. Each issue contains:
+Status is `ready`, `incomplete`, or `unavailable`. Issues contain `severity`,
+stable `code`, concise `message`, and actionable `remediation`. Validation checks
+local executable, runtime, supplied options, and artifact state. It does not
+synthesize or call a billable/remote endpoint.
+
+### 14.2 Catalog descriptors
+
+Hello contains at most 32 provider-declared catalogs:
 
 ```json
 {
-  "severity": "error",
-  "code": "model_missing",
-  "message": "model 'english' is not installed",
-  "remediation": "run the host preparation command"
+  "id":"voices",
+  "name":"Voices",
+  "description":"Voices usable by the configured engine context.",
+  "item_kind":"voice",
+  "patchable_options":["voice"]
 }
 ```
 
-Severity is `info`, `warning`, or `error`. Validation checks local executable,
-runtime, options, selection, and asset state. It does not test synthesis or a
-billable/remote endpoint.
+Catalog IDs and `item_kind` match `[a-z][a-z0-9_-]{0,63}`. Names are at most 80
+code points and descriptions at most 512. `patchable_options` contains unique
+top-level provider-option names. A catalog may be named `models` or `voices`,
+but these have no privileged wire meaning.
 
-### 12.2 `catalog.models`
-
-Available only when `model_catalog` is true.
-
-Params:
-
-```json
-{"scope":"all","refresh":false}
-```
-
-`scope` is `installed`, `available`, or `all`. `refresh: true` is valid only in
-a management session initiated by an explicit human command and MAY access the
-network.
-
-Each model descriptor contains at least:
+### 14.3 `catalog.items`
 
 ```json
 {
-  "id": "english",
-  "name": "Pocket TTS English",
-  "version": "2.1.0",
-  "status": "available",
-  "languages": ["en"],
-  "download_bytes": 0,
-  "installed_bytes": 0,
-  "license": {
-    "id": "MIT",
-    "url": "https://example.invalid/license",
-    "requires_acceptance": false
-  }
+  "catalog_id":"voices",
+  "scope":"all",
+  "refresh":false,
+  "limit":100,
+  "cursor":"opaque-previous-cursor"
 }
 ```
 
-The success result wraps descriptors as:
+Scope is `installed`, `available`, or `all`. Limit is 1–256. Cursor is omitted
+on the first page and is an opaque string of at most 256 bytes. A provider never
+returns more than `limit` items. A nonempty `next_cursor` requests the next page
+in the same live management session and catalog context.
 
-```json
-{"models":[]}
-```
+`refresh:true` is permitted only for an explicit human management command and
+may use the network. It does not download artifact payloads, persist a catalog
+selection, or accept a license.
 
-`status` is `embedded`, `available`, `installed`, `incomplete`, or
-`incompatible`. Unknown sizes are omitted, not represented by a negative value.
-
-### 12.3 `catalog.voices`
-
-Available only when `voice_catalog` is true.
-
-Params:
-
-```json
-{"model_id":"english","scope":"all","refresh":false}
-```
-
-Each voice descriptor contains at least:
+Result:
 
 ```json
 {
-  "id": "alba",
-  "name": "Alba",
-  "status": "available",
-  "kind": "preset",
-  "languages": ["en"],
-  "license": {
-    "id": "provider-declared",
-    "url": "https://example.invalid/voice-license",
-    "requires_acceptance": false
-  }
+  "items":[{
+    "id":"coral",
+    "name":"Coral",
+    "description":"Balanced general-purpose voice.",
+    "status":"remote",
+    "languages":["en"],
+    "provider_options_patch":{"voice":"coral"},
+    "artifacts":[],
+    "license":{
+      "id":"service-terms",
+      "url":"https://example.invalid/terms",
+      "requires_acceptance":false
+    }
+  }]
 }
 ```
 
-The success result wraps descriptors as:
+Item IDs are opaque provider-owned strings of 1–128 bytes. Status is `embedded`,
+`available`, `installed`, `remote`, `incomplete`, or `incompatible`. Description,
+languages, sizes, license, and artifacts are optional bounded display metadata.
+Catalog text is for human UI and is never copied into an agent tool schema.
 
-```json
-{"voices":[]}
-```
+`provider_options_patch` is an RFC 7396 JSON Merge Patch applied to the current
+provider-options object. Its root is an object and its top-level keys are a
+subset of the catalog descriptor's `patchable_options`. It contains no secret,
+endpoint, headers, proxy/TLS policy, or filesystem path. A host may show the
+exact resulting configuration diff but never applies or persists it without
+explicit user confirmation. Null values and deletion operations are forbidden.
+The patch is valid only for the exact provider-options object used to initialize
+that live management session; if local configuration changed, the host discards
+the patch and requests a new catalog page. The host need not understand the
+patched key's engine meaning.
 
-`kind` is `preset`, `downloadable`, `imported`, `embedded`, or `remote`.
-Providers without portable discovery set `voice_catalog` false; the host may
-then use a voice manifest from its own config.
+## 15. Mutating management
 
-## 13. Mutating management methods
+Mutating methods require an explicit human management command. They are absent
+from runtime sessions.
 
-Mutating methods require a management session and an explicit host command.
-They MUST NOT be available in runtime sessions.
+### 15.1 Plan/apply rules
 
-### 13.1 Two-phase operations
+Preparation and removal use plan/apply pairs. Planning discloses all material
+effects before mutation. A plan is opaque, bound to the same live process,
+current provider options, sources, checksums, and installed state, and expires
+when the process exits. Apply revalidates immediately and returns `plan_stale`
+if anything material changed.
 
-Preparation and removal use plan/apply pairs. Planning returns all material
-effects before mutation. Applying requires the opaque plan ID from the same live
-management session. Plans are not persisted and expire when that process exits.
+Planning itself does not download artifact payloads, mutate data, or record
+license acceptance. URLs are disclosure metadata and contain no credential,
+personal information, secret query, or short-lived signed authority.
 
-The provider MUST revalidate the plan immediately before mutation. If sources,
-versions, checksums, selections, or installed state changed, apply returns
-`plan_stale` and the host must request a new plan.
+### 15.2 `prepare.plan` and `prepare.apply`
 
-### 13.2 `prepare.plan`
-
-Available only when `prepare` is true.
-
-Params:
+Plan params:
 
 ```json
 {"refresh":true,"allow_network":true}
 ```
 
-Result:
+The target is the initialized provider-options object. Result:
 
 ```json
 {
-  "plan_id": "prepare-1",
-  "summary": "Install Pocket TTS English and voice Alba",
-  "actions": [
-    {
-      "kind": "download",
-      "artifact": "model:english",
-      "source": "https://example.invalid/model",
-      "download_bytes": 104857600,
-      "installed_bytes": 120000000,
-      "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
-    }
-  ],
-  "licenses": [
-    {
-      "id": "model-license",
-      "name": "Model license",
-      "url": "https://example.invalid/license",
-      "requires_acceptance": true
-    }
-  ]
+  "plan_id":"prepare-1",
+  "summary":"Install the configured speech artifacts",
+  "actions":[{
+    "kind":"download",
+    "artifact":"model:english",
+    "source":"https://example.invalid/model",
+    "download_bytes":104857600,
+    "installed_bytes":120000000,
+    "sha256":"<64-lowercase-hex>"
+  }],
+  "licenses":[{
+    "id":"model-license",
+    "name":"Model license",
+    "url":"https://example.invalid/license",
+    "requires_acceptance":true
+  }]
 }
 ```
 
-Planning MAY fetch metadata when both `refresh` and `allow_network` are true. It
-MUST NOT download model/voice payloads, mutate data, or record acceptance.
-
-URLs are disclosure metadata, not instructions for the host to download. The
-provider remains responsible for secure acquisition and verification. A
-disclosed URL MUST NOT contain user information, embedded credentials, secret
-query values, or short-lived signed download authority; providers disclose a
-stable public source or catalog page when the actual fetch URL is sensitive.
-
-### 13.3 `prepare.apply`
+Apply:
 
 ```json
 {
-  "plan_id": "prepare-1",
-  "accepted_licenses": ["model-license"],
-  "operation_id": "prepare-1"
+  "plan_id":"prepare-1",
+  "accepted_licenses":["model-license"],
+  "operation_id":"prepare-1"
 }
 ```
 
-The provider MUST refuse apply when any required license ID is absent. It MUST
-record acceptance with the installed artifact metadata, not in a settings file.
+The provider refuses missing required acceptance. It downloads into a
+provider-owned temporary version, verifies declared integrity, and activates
+atomically. Acceptance is stored with artifact metadata, never user config.
+Interrupted work leaves the prior active version usable. Success returns
+`{"status":"ready","installed":["model:english"]}`.
 
-During apply, the provider MAY send bounded `operation.progress` events. It
-MUST download to a provider-owned temporary version directory, verify declared
-integrity, fsync as appropriate, and activate atomically. Interrupted work MUST
-leave the previously active version usable and MUST be diagnosable/cleanable.
+### 15.3 `remove.plan` and `remove.apply`
 
-Success result:
+```json
+{"artifacts":["model:english"],"purge":false}
+```
+
+Artifacts are unique nonempty IDs previously disclosed by the provider. Purge
+of all provider data is the distinct explicit request `artifacts:[]` and
+`purge:true`; a provider may reject it. Planning lists exact removals and
+estimated reclaimed bytes. Apply uses the same-process plan and operation ID.
+It does not follow links outside the provider root or remove a leased artifact.
+
+### 15.4 `asset.import`
+
+Hello declares at most 16 import kinds:
 
 ```json
 {
-  "status": "ready",
-  "installed": ["model:english", "voice:alba"]
+  "id":"voice",
+  "name":"Voice reference",
+  "media_types":["audio/wav"],
+  "max_source_bytes":268435456,
+  "patchable_options":["voice"]
 }
 ```
 
-### 13.4 `remove.plan` and `remove.apply`
-
-Available only when `remove` is true. They use the same plan/apply rules.
-
-`remove.plan` params name the exact logical artifacts selected by the user:
-
-```json
-{"artifacts":["model:english","voice:alba"],"purge":false}
-```
-
-`artifacts` MUST be a nonempty array of unique, nonempty logical IDs. `purge`
-MUST be false for ordinary removal. A purge of all provider data is a distinct
-explicit request with `artifacts: []` and `purge: true`; providers MAY reject
-purge when they do not support it.
-
-Planning MUST list exact logical artifacts and estimated reclaimed bytes:
+Import request:
 
 ```json
 {
-  "plan_id":"remove-1",
-  "summary":"Remove voice Alba",
-  "actions":[
-    {"kind":"remove","artifact":"voice:alba","reclaimed_bytes":1048576}
-  ]
+  "kind":"voice",
+  "source_path":"/absolute/user-approved/reference.wav",
+  "requested_id":"my-voice",
+  "consent_confirmed":true,
+  "operation_id":"voice-import-1"
 }
 ```
 
-`remove.apply` params are:
+The source is an explicit user-approved absolute path and is strictly read-only.
+The provider opens it without following a final symlink where the platform
+supports that operation, validates identity and bounds before and after reading,
+then copies or derives provider-owned data. It never modifies the source and
+does not retain its path as runtime configuration. This is a cooperative
+confused-deputy defense, not a sandbox against the trusted native provider.
 
-```json
-{"plan_id":"remove-1","operation_id":"remove-1"}
-```
+Success returns an artifact ID, installed status, and optional provider-options
+patch constrained like a catalog patch. Large byte-stream import may be added by
+a future protocol major; v2 does not add platform-specific handle passing.
 
-Success returns:
+### 15.5 Progress
 
-```json
-{"status":"ready","removed":["voice:alba"]}
-```
+Mutating apply/import methods may send `operation.progress` with host-supplied
+operation ID, lowercase phase, completed count, optional total not below
+completed, unit `bytes`, `items`, or `unknown`, and an optional concise message.
+Events are advisory and rate-limited to ten per second. Only the terminal
+response determines success.
 
-Apply MUST NOT follow symlinks outside the provider root and MUST NOT remove an
-asset currently leased by a runtime; it returns `resource_busy` without partial
-removal.
+## 16. Shutdown and process termination
 
-### 13.5 `voice.import`
+`session.shutdown` params are `{}`. The provider requests cancellation, stops
+audio, sends any active operation's terminal `cancelled` response, releases
+leases, leaves mutation recoverable, returns `{"accepted":true}`, closes stdout,
+and exits zero promptly. The host then closes stdin.
 
-Available only when `voice_import` is true. It is an explicit management action,
-never a synthesis option.
+EOF on provider stdin means the host disappeared. The provider cancels work,
+releases resources, closes stdout, and exits without becoming orphaned. A host
+may terminate a stuck child and provider-created process tree after its deadline.
 
-```json
-{
-  "source_path": "/absolute/user-approved/reference.wav",
-  "requested_id": "my-voice",
-  "consent_confirmed": true,
-  "operation_id": "voice-import-1"
-}
-```
+Unexpected EOF, nonzero exit, framing error, schema mismatch, or audio count
+mismatch invalidates the session. There is no in-process recovery. A runtime may
+be restarted only under host policy; a live host surface that exposes utterance
+options requires the replacement's resolved schema and digest to match exactly.
 
-The path MUST be absolute. The provider MUST validate media, copy or derive the
-needed provider-owned artifact, capture provider-required provenance metadata,
-and return:
+## 17. Error model
 
-```json
-{"voice_id":"my-voice","status":"installed"}
-```
-
-`voice_id` is the stable provider-owned voice ID. `status` is `installed`. The
-provider MUST NOT retain the source path as a runtime parameter. A host MAY
-stream an opened reference in a future protocol version; v1 deliberately keeps
-large user imports out of the runtime path.
-
-## 14. Progress events
-
-`operation.progress` params contain:
-
-- `operation_id`: the host-supplied ID;
-- `phase`: stable lowercase token such as `resolve`, `download`, `verify`,
-  `extract`, `activate`, or `cleanup`;
-- `completed`: nonnegative integer;
-- optional `total`: nonnegative integer not smaller than completed;
-- `unit`: `bytes`, `items`, or `unknown`;
-- optional concise `message`.
-
-Events are advisory. Success is determined only by the terminal response.
-Providers SHOULD rate-limit progress to at most 10 events per second.
-
-## 15. Shutdown and process termination
-
-### 15.1 `session.shutdown`
-
-Params are `{}`. The provider:
-
-1. requests cancellation of active work;
-2. sends the active request's terminal `cancelled` error before the shutdown
-   response, if work was active;
-3. releases engine and asset leases;
-4. flushes valid operational metadata;
-5. returns `{"accepted":true}`;
-6. closes stdout and exits with status 0 promptly.
-
-The host closes provider stdin after receiving the response. If shutdown,
-cancellation, or process exit exceeds host deadlines, the host MAY terminate
-the child and its provider-created process tree.
-
-EOF on provider stdin means the host has gone away. The provider cannot send a
-response; it MUST cancel active work, leave management mutation recoverable,
-release leases, close stdout, and exit promptly. It MUST NOT remain orphaned or
-keep an engine/model resident.
-
-From the host's perspective, unexpected provider EOF, nonzero exit, a frame
-error, or an audio-length mismatch fails the outstanding operation and
-invalidates the session. V1 has no in-process recovery; the host starts a new
-provider process if policy permits.
-
-## 16. Error model
-
-Error objects contain a stable `code`, concise `message`, and optional bounded
-`details` object. Required v1 codes are:
+Errors contain stable `code`, concise `message`, and an optional bounded
+`details` object. Required codes are:
 
 | Code | Meaning |
 | --- | --- |
 | `invalid_message` | Malformed understood envelope or params |
-| `unsupported_protocol` | No offered major is supported |
+| `unsupported_protocol` | No offered protocol major is supported |
+| `unsupported_schema_profile` | No offered utterance schema profile is supported |
+| `provider_mismatch` | Expected provider slug does not match |
 | `invalid_state` | Method is invalid in the current state |
-| `wrong_session` | Method is unavailable in this session mode |
-| `method_not_supported` | Optional capability is not implemented |
-| `invalid_options` | Provider options are unknown or invalid |
-| `invalid_selection` | Model/voice combination is invalid |
+| `wrong_session` | Method is unavailable in this session |
+| `method_not_supported` | Capability or method is not implemented |
+| `invalid_provider_options` | Fixed options are unknown or invalid |
+| `incomplete_provider_options` | Management needs additional fixed options |
+| `invalid_utterance_options` | Per-request options do not match the resolved schema |
 | `invalid_text` | Text cannot be accepted safely |
-| `busy` | This provider process already has an active operation |
-| `resource_busy` | Shared provider data is locked or an artifact is leased |
+| `busy` | This process already has active work |
+| `resource_busy` | Shared provider data or an artifact is locked/leased |
+| `resource_missing` | Configured provider-owned data is unavailable |
 | `cancelled` | Operation ended due to cancellation |
 | `timeout` | Provider-owned deadline expired |
-| `model_missing` | Configured model is not installed |
-| `voice_missing` | Configured voice is not installed |
-| `engine_unavailable` | Required runtime or service is unavailable |
-| `network_error` | Explicit network operation failed |
+| `engine_unavailable` | Required engine or service is unavailable |
+| `authentication_failed` | A configured remote service rejected authentication |
+| `rate_limited` | A configured remote service rejected work due to a rate limit |
+| `policy_denied` | Provider or upstream policy forbids the requested operation |
+| `network_error` | An authorized network operation failed |
 | `license_required` | Required acceptance was not supplied |
-| `integrity_error` | Downloaded or installed content failed verification |
+| `integrity_error` | Content failed verification |
 | `plan_stale` | A management plan is no longer applicable |
 | `output_too_large` | Result would exceed the negotiated bound |
 | `synthesis_failed` | Engine failed to synthesize valid output |
-| `internal` | Unexpected provider failure without sensitive details |
+| `internal` | Unexpected failure without sensitive details |
 
-Frame-level errors cannot safely receive a control response and terminate the
-session. Hosts map identity mismatch, spawn failure, deadlines, invalid audio,
-and process crashes to their own errors.
+Option errors may include `details.paths`, at most 16 JSON Pointer strings of at
+most 256 bytes. They name invalid fields but contain no values. Unknown error
+codes are handled as generic provider failures. Frame-level errors terminate
+without a control response.
 
-## 17. Storage contract
+## 18. Storage, concurrency, and security
 
-The host supplies separate provider data and cache directories. The provider
-MUST confine writes to those roots and user-approved import sources.
-
-Data includes durable model/voice artifacts, installed indexes, checksums,
-license records, schema versions, and imported presets. Cache contains
-reconstructible downloads, compiled engine caches, and transient work.
+Data contains durable provider artifacts, indexes, integrity records, license
+records, and imported data. Cache contains reconstructible downloads, compiled
+engine caches, and transient work. Neither contains user configuration or
+resolved credential values.
 
 Requirements:
 
-- Multiple processes of the same provider version MUST be able to use the same
-  data/cache roots concurrently. Each process still owns only one host session;
-  this does not require a daemon, cross-client multiplexing, or concurrent
-  synthesis inside one process.
-- Multiple runtime sessions MAY read and synthesize from the same immutable
-  active artifact version concurrently. A runtime MUST NOT hold the global
-  mutation lock for its whole lifetime.
-- Runtime sessions MUST NOT mutate data except for unavoidable bounded engine
-  cache writes declared by the provider specification; such writes SHOULD use
-  `cache_dir`.
-- Management mutation MUST use an interprocess provider lock. A competing
-  mutation returns `resource_busy` promptly rather than waiting indefinitely.
-- Active artifact versions are immutable.
-- Activation and installed indexes are atomic and recoverable after process or
-  power failure. A runtime starting during preparation observes either the old
-  complete version or the new complete version, never partial state.
-- Runtime artifact leases MUST be visible across processes. Removal or an
-  incompatible migration returns `resource_busy` while an affected version is
-  leased. Crash-stale lease recovery MUST avoid deleting assets still used by a
-  live process, including on Windows where loaded files may be locked.
-- Cache downloads and compiled artifacts use content-addressed or
-  process-unique temporary paths plus atomic publication; concurrent writers
-  MUST NOT truncate or replace one another's files.
-- Install code MUST defend against archive traversal, symlink escape, checksum
-  mismatch, decompression bombs, and partial files.
-- A provider MUST version and migrate its operational metadata. Migration is a
-  management action, never an inspect/hello side effect. Each provider
-  specification defines which operational schema versions may coexist; an
-  incompatible provider-version combination fails safely without mutation.
-- Neither root contains user configuration or resolved credential values.
+- multiple provider processes may share roots and read one immutable active
+  artifact version concurrently;
+- management mutation uses a prompt interprocess lock; contention returns
+  `resource_busy` rather than waiting indefinitely;
+- activation and indexes are atomic and recoverable;
+- runtime leases prevent removal of data in use, including across crashes;
+- temporary/download/cache publication is process-unique or content-addressed;
+- archive extraction prevents traversal, link escape, decompression bombs,
+  checksum mismatch, and partial publication;
+- operational metadata is versioned and migration is explicit management work;
+- runtime does not mutate data, except a declared bounded reconstructible cache
+  under `cache_dir`.
 
-Recommended shared defaults are outside this wire contract but use the
-UtterPipe namespace in platform-appropriate per-user data/cache locations.
+A provider is trusted native code with the user's privileges. Pipes provide a
+stable process boundary, not a security sandbox. The host launches with an
+allowlisted environment, bounds stderr, deadlines, frames, transported bytes,
+decoded duration, queues, and child cleanup. The provider never logs or retains
+spoken text or secrets.
 
-## 18. Security and privacy
+Hello, initialization, health, local validation, and non-refresh catalogs are
+network-free. Runtime network use is allowed only when inherent to the fixed
+provider configuration and documented by the provider. Provider specifications
+define URL, redirect, proxy, TLS, credential, billing, privacy, archive, source,
+and license policy. A configured remote provider sends synthesis text to its
+documented upstream service; its specification discloses that boundary and the
+upstream retention and billing policy.
 
-- A provider is trusted native code running with the user's privileges unless an
-  external sandbox is used. The protocol is isolation and validation, not a
-  sandbox claim.
-- Spoken text exists only in the framed synthesis request and engine memory. It
-  MUST NOT be logged by default or retained after the request.
-- stdout is protocol-only. stderr MUST be bounded/redactable by the host and
-  MUST NOT contain secrets or spoken text.
-- Hello, initialization, health, local validation, and non-refresh catalog calls
-  MUST be network-free and mutation-free.
-- Runtime network use is permitted only when inherent to the configured provider
-  (for example an HTTP bridge) and MUST be documented by that provider.
-- Endpoint, credentials, model, voice, and options are fixed at initialization;
-  synthesis text cannot redirect the provider or select new authority.
-- Hosts MUST enforce deadlines, transported frame/audio limits, decoded-duration
-  and queue limits, stderr limits, exact child cleanup, and independent decoder
-  validation. Encoded payload validation and decoding happen once in the host,
-  not redundantly in the provider.
-- For incremental delivery, hosts MUST bound both encoded and decoded queues,
-  validate raw PCM frame alignment before enqueueing, and stop rather than retry
-  after a partial-output failure.
-- Providers MUST document environment variables they consume. They MUST ignore
-  unrelated environment variables for configuration.
-- Provider-specific specifications MUST define redirect, proxy, TLS, SSRF,
-  archive, model-source, license, and reference-voice policies where applicable.
+## 19. Compatibility
 
-## 19. Compatibility and extensions
+Protocol major 2 uses framing major 1. A provider supporting multiple protocol
+majors selects the first host-offered major it implements. Product versions and
+option-schema evolution are independent of the protocol major.
 
-Protocol major 1 uses the framing described here. Product versions are
-independent.
+Within major 2, optional capability strings, methods, error codes, registered
+audio pairs, and object members may be added. Receivers ignore unknown optional
+members as section 6 defines. Existing required fields, state transitions,
+schema profile rules, ordering, framing, and semantics do not change. An
+incompatible change requires a new protocol major or schema-profile identifier.
 
-Within major 1:
+Protocol v2 implementations do not send or accept v1 selection, `model_id`,
+`voice_id`, separate delivery/format lists, or `options_schema_version` fields.
 
-- new optional methods, capability flags, error codes, and object members MAY be
-  added;
-- receivers ignore unknown members in understood objects;
-- senders MUST NOT send a method unless the peer advertised its capability or
-  this specification makes it required;
-- existing required fields, meanings, framing, or ordering MUST NOT change.
+## 20. Host-neutral options and Agent Speak policy
 
-An incompatible change requires a new protocol major. A provider may support
-multiple majors and selects one offered by the host during hello.
+The wire protocol calls per-request values `utterance_options`; it does not know
+which caller is an agent. An agent-facing host may authorize a subset.
 
-Provider option schema versions are provider-owned. A provider specification
-defines its compatibility and migration policy; changing options does not by
-itself change the UtterPipe protocol major.
+Agent Speak uses a simple top-level name allowlist. At `serve` startup it:
 
-## 20. Conformance requirements
+1. initializes the configured provider;
+2. verifies the resolved schema and digest;
+3. rejects absent or invalid allowlist names;
+4. places copied property schemas beneath the optional MCP
+   `speak_text.utterance_options` object;
+5. rejects ungranted names and structurally oversized inputs;
+6. relays values without engine-specific interpretation.
 
-The protocol repository will provide a deterministic fake provider, reference
-host, golden frames, and adversarial fixtures.
+A grant covers the full current property subtree and domain advertised by the
+installed provider. The allowlist is intentionally stateless across separate
+serve runs. Updating trusted native provider code can change that domain, so an
+incompatible agent-visible option change requires a provider SemVer-major bump.
+Within one live serve run a replacement provider must return the exact startup
+schema or speech fails closed.
 
-A conforming provider MUST pass tests for:
+## 21. Conformance
 
-- exact identity/version/capability handshake;
-- inspect side-effect freedom;
-- option and selection rejection;
-- required complete PCM WAV synthesis and byte-length agreement;
-- every optional advertised format/delivery pair, including exact encoded byte
-  relay, arbitrary encoded frame boundaries, cumulative counts, bounded
-  backpressure, malformed/truncated payloads, partial failure, and cancellation;
-- repeated sequential synthesis in one runtime process, single-active-request
-  enforcement, and prompt `busy` responses for disallowed concurrent methods;
-- cancellation behavior when advertised;
-- responsive shutdown during runtime/management work, clean idle shutdown, and
-  host-stdin EOF cleanup;
-- no stdout contamination;
-- applicable catalog and plan/apply promises;
-- interrupted preparation recovery;
-- when provider data is used: two concurrent runtimes on one active version,
-  runtime during atomic activation, competing mutations, removal of a leased
-  version, crash-stale lease recovery, cache/download races, and independent
-  roots;
-- secret/text redaction.
+A conforming provider passes tests for:
 
-A conforming host MUST pass tests for:
+- UTP1 framing with `[2]`, mixed ordered version offers, unsupported versions,
+  wrong expected slug, identity, SemVer, and schema-profile negotiation;
+- inspect side-effect freedom and strict runtime/partial-management options;
+- schema bounds, profile keyword allowlist, annotations, canonical digest,
+  empty schema, configuration-dependent resolution, and session immutability;
+- unknown/invalid provider and utterance options, atomic replacement, omitted
+  defaults, no persistence, and validation before side effects;
+- exact delivery-pair negotiation and every advertised pair;
+- complete/incremental ordering, counts, pre-allocation limits, backpressure,
+  partial failure, and format metadata;
+- repeated sequential synthesis, one-active enforcement, duplicate IDs, error
+  precedence, and prompt busy responses;
+- all cancellation races and no audio after an accepted cancel response;
+- shutdown during idle and active work, stdin EOF, no stdout contamination, and
+  redacted diagnostics;
+- every advertised catalog/import/prepare/remove method, pagination, constrained
+  patches, explicit refresh, plan staleness, licenses, interruption recovery,
+  and read-only imports;
+- concurrent runtimes, activation races, mutation contention, leases, stale
+  lease recovery, cache races, and independent roots.
 
-- exact executable invocation without a shell;
-- partial reads/writes;
-- bad magic/kind/flags/reserved bytes;
-- duplicate JSON keys, malformed envelopes, and unknown methods;
-- oversized control/audio lengths before allocation;
-- wrong provider identity and incompatible protocol;
-- missing, extra, truncated, or interleaved audio frames;
-- incremental begin/terminal ordering, forbidden or missing sample metadata,
-  cumulative overflow, encoded and decoded queue bounds, underrun recovery, and
-  partial-output failure;
-- invalid WAV, MP3, and Ogg Opus signatures/containers/codecs/metadata, truncated
-  streams, and excessive decoded duration;
-- provider timeout, crash, stuck cancellation, stderr flood, and process-tree
-  cleanup;
-- no prepare/download/prompt during unattended runtime startup.
+A conforming host passes tests for:
 
-Passing conformance establishes protocol behavior, not synthesis quality,
-upstream license compliance, binary trust, or support for a particular host.
+- direct spawn, partial I/O, framing corruption, duplicates, oversized lengths
+  before allocation, stderr flood, crash, timeout, and process-tree cleanup;
+- mixed known/unknown optional extensions and exact state/error handling;
+- schema-profile and digest verification, allowlist projection, nested MCP
+  namespace, and restart mismatch failure;
+- exact delivery-pair intersection and actual result-format equality;
+- missing, extra, truncated, oversized, or interleaved audio;
+- raw PCM alignment and actual decoder validation for every encoded format the
+  host advertises, including malformed/truncated input and decoded limits;
+- cancellation races, queue bounds, partial-output failure, and no automatic
+  retry after audible partial output;
+- no unattended prepare, download, catalog refresh, prompt, or config patch.
 
-## 21. Accepted project decisions
+Passing conformance establishes protocol behavior, not speech quality, binary
+trust, upstream license compliance, or support by a particular host.
 
-The project accepted these implementation defaults on 2026-08-06:
+## 22. Accepted project decisions
 
-1. `UtterPipe` remains the working local namespace and executable prefix;
-   public release waits for final name clearance.
-2. The protocol, conformance tools, and permissive first-party providers use
-   Apache-2.0 unless an engine integration requires another license.
-3. Complete PCM16 WAV delivery is mandatory. Incremental PCM16 and complete or
-   incremental MP3, Ogg Opus, AAC, and FLAC are optional negotiated
-   capabilities in Protocol v1.
-4. The first host defaults to neutral shared per-user provider data roots.
+The v2 review accepted these decisions:
 
-Protocol publication still requires name clearance and a passing conformance
-implementation. Those are release gates, not unresolved design choices.
+1. The provider executable remains a self-contained, independently installed
+   `utterpipe-*` program discovered and managed by host policy.
+2. Model, voice, speed, pitch, credentials, endpoints, and similar concepts are
+   provider options, never universal selection fields.
+3. Per-utterance controls use a provider-owned resolved schema and host-neutral
+   `utterance_options`; Agent Speak layers a simple name allowlist on top.
+4. Complete and incremental describe availability timing. Buffering is allowed
+   in either mode, and chunking a completed result does not claim incremental
+   generation.
+5. Providers may relay compressed audio; no codec is universally mandatory.
+   The downstream host chooses only formats it decodes and owns authoritative
+   decoding validation.
+6. Catalogs and artifacts are generic provider-declared resources with opaque
+   IDs and user-confirmed configuration patches.
+7. Protocol major 2 keeps UTP1 framing, removes v1 selection without migration
+   code, and ships in new package releases rather than replacing v0.1.0 tags.

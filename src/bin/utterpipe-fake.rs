@@ -9,7 +9,7 @@ use utterpipe::store::FakeStore;
 #[command(
     name = "utterpipe-fake",
     version,
-    about = "Deterministic UtterPipe v1 provider"
+    about = "Deterministic UtterPipe v2 provider"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -24,10 +24,6 @@ enum Command {
     Info,
     /// Check that the provider executable can start.
     Doctor,
-    /// List the embedded model.
-    Models,
-    /// List the embedded voice.
-    Voices,
     /// Internal shared-store test helpers.
     #[command(hide = true)]
     Store(StoreArgs),
@@ -92,13 +88,11 @@ async fn execute(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
             fake::run(tokio::io::stdin(), tokio::io::stdout()).await?;
         }
         Command::Info => println!(
-            "slug: {}\nversion: {}\nprotocol: utterpipe.tts/1\ndelivery: complete, incremental",
+            "slug: {}\nversion: {}\nprotocol: utterpipe.tts/2\ndelivery: complete, incremental",
             fake::SLUG,
             fake::VERSION
         ),
         Command::Doctor => println!("ready"),
-        Command::Models => println!("fake\tembedded\tDeterministic fake model"),
-        Command::Voices => println!("default\tembedded\tDeterministic default"),
         Command::Store(arguments) => execute_store(arguments.command).await?,
     }
     Ok(())

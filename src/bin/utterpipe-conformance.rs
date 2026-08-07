@@ -6,12 +6,16 @@ use clap::{Parser, ValueEnum};
 use serde_json::{Value, json};
 use tokio::io::AsyncReadExt;
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
+use utterpipe::UTTERANCE_SCHEMA_PROFILE;
+use utterpipe::audio::RegisteredAudioFormat;
 use utterpipe::client::SynthesisTracker;
 use utterpipe::framing::{Frame, FrameKind, Limits, read_frame, write_frame};
 use utterpipe::json::parse_object;
 use utterpipe::message::{
-    AcceptedResult, DeliveryMode, Event, HelloResult, InitializeResult, Request, Response,
+    AcceptedResult, AudioDelivery, Capability, DeliveryMode, Event, HelloResult, Request, Response,
+    RuntimeInitializeResult, valid_slug,
 };
+use utterpipe::schema::verify_utterance_schema_digest;
 
 #[derive(Clone, Copy, Debug, ValueEnum)]
 enum Delivery {
@@ -24,7 +28,7 @@ enum Delivery {
 #[command(
     name = "utterpipe-conformance",
     version,
-    about = "Run UtterPipe v1 smoke conformance"
+    about = "Run UtterPipe v2 smoke conformance"
 )]
 struct Cli {
     /// Provider executable to spawn directly.
@@ -33,15 +37,9 @@ struct Cli {
     /// Slug expected in the provider handshake.
     #[arg(long)]
     expected_provider: String,
-    /// Model selected for runtime initialization.
-    #[arg(long)]
-    model_id: String,
-    /// Voice selected for runtime initialization.
-    #[arg(long)]
-    voice_id: String,
     /// Provider options as one JSON object.
     #[arg(long, default_value = "{}")]
-    options_json: String,
+    provider_options_json: String,
     /// Existing provider data root; must be supplied with --cache-dir.
     #[arg(long, requires = "cache_dir")]
     data_dir: Option<PathBuf>,
@@ -63,19 +61,19 @@ async fn main() {
 }
 
 async fn execute(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
-    let options: Value = serde_json::from_str(&cli.options_json)?;
-    if !options.is_object() {
-        return Err("--options-json must contain one JSON object".into());
+    let provider_options: Value = serde_json::from_str(&cli.provider_options_json)?;
+    if !provider_options.is_object() {
+        return Err("--provider-options-json must contain one JSON object".into());
     }
     if matches!(cli.delivery, Delivery::Complete | Delivery::Both) {
-        run_delivery(&cli, options.clone(), DeliveryMode::Complete).await?;
+        run_delivery(&cli, provider_options.clone(), DeliveryMode::Complete).await?;
         println!("PASS complete delivery");
     }
     if matches!(cli.delivery, Delivery::Incremental | Delivery::Both) {
-        run_delivery(&cli, options, DeliveryMode::Incremental).await?;
+        run_delivery(&cli, provider_options, DeliveryMode::Incremental).await?;
         println!("PASS incremental delivery");
     }
-    println!("UtterPipe v1 smoke conformance passed");
+    println!("UtterPipe v2 smoke conformance passed");
     Ok(())
 }
 
@@ -178,7 +176,7 @@ impl Provider {
 
 async fn run_delivery(
     cli: &Cli,
-    options: Value,
+    provider_options: Value,
     delivery: DeliveryMode,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let timeout = Duration::from_millis(cli.timeout_ms);
@@ -206,95 +204,78 @@ async fn run_delivery(
             "hello",
             "protocol.hello",
             json!({
-                "protocol":"utterpipe.tts","versions":[1],"expected_provider":cli.expected_provider,
-                "session":"runtime","host":{"name":"utterpipe-conformance","version":env!("CARGO_PKG_VERSION")}
+                "protocol":"utterpipe.tts","versions":[2],"expected_provider":cli.expected_provider,
+                "session":"runtime","utterance_schema_profiles":[UTTERANCE_SCHEMA_PROFILE],
+                "host":{"name":"utterpipe-conformance","version":env!("CARGO_PKG_VERSION")}
             }),
         )?)
         .await?;
     let hello = result_as::<HelloResult>(provider.response("hello").await?)?;
-    if hello.protocol != "utterpipe.tts"
-        || hello.version != 1
-        || hello.provider.slug != cli.expected_provider
-        || !hello.capabilities.synthesis
-        || !hello.delivery_modes.contains(&DeliveryMode::Complete)
-        || !hello
-            .audio_formats
-            .iter()
-            .any(|format| format == "audio/wav;codec=pcm_s16le")
-    {
-        return Err("provider hello violates mandatory v1 capabilities".into());
-    }
+    validate_hello(&hello, &cli.expected_provider)?;
     semver::Version::parse(&hello.provider.version)
         .map_err(|_| "provider product version is not SemVer 2.0")?;
-    if delivery == DeliveryMode::Incremental
-        && (!hello.delivery_modes.contains(&DeliveryMode::Incremental)
-            || !hello.audio_formats.iter().any(|format| {
-                matches!(
-                    format.as_str(),
-                    "audio/pcm;codec=pcm_s16le"
-                        | "audio/mpeg"
-                        | "audio/ogg;codecs=opus"
-                        | "audio/aac"
-                        | "audio/flac"
-                )
-            }))
-    {
-        return Err("provider does not advertise incremental delivery".into());
-    }
-
-    let (modes, formats): (Value, Vec<&str>) = match delivery {
-        DeliveryMode::Complete => (
-            json!(["complete"]),
-            vec![
-                "audio/flac",
-                "audio/aac",
-                "audio/ogg;codecs=opus",
-                "audio/mpeg",
-                "audio/wav;codec=pcm_s16le",
-            ],
-        ),
-        DeliveryMode::Incremental => (
-            json!(["incremental"]),
-            vec![
-                "audio/flac",
-                "audio/aac",
-                "audio/ogg;codecs=opus",
-                "audio/mpeg",
-                "audio/pcm;codec=pcm_s16le",
-            ],
-        ),
+    let formats: &[&str] = match delivery {
+        DeliveryMode::Complete => &[
+            "audio/flac",
+            "audio/aac",
+            "audio/ogg;codecs=opus",
+            "audio/mpeg",
+            "audio/wav;codec=pcm_s16le",
+        ],
+        DeliveryMode::Incremental => &[
+            "audio/flac",
+            "audio/aac",
+            "audio/ogg;codecs=opus",
+            "audio/mpeg",
+            "audio/pcm;codec=pcm_s16le",
+        ],
     };
+    let offers: Vec<AudioDelivery> = formats
+        .iter()
+        .map(|format| AudioDelivery {
+            mode: delivery,
+            format: (*format).into(),
+        })
+        .filter(|candidate| hello.audio_deliveries.contains(candidate))
+        .collect();
+    if offers.is_empty() {
+        return Err(
+            format!("provider does not advertise a registered {delivery:?} delivery").into(),
+        );
+    }
     provider
         .send(&Request::new(
             "init",
             "session.initialize",
             json!({
-                "data_dir":data_dir,"cache_dir":cache_dir,"options":options,
-                "selection":{"model_id":cli.model_id,"voice_id":cli.voice_id},
+                "data_dir":data_dir,"cache_dir":cache_dir,"provider_options":provider_options,
                 "limits":{"max_text_code_points":500,"max_audio_bytes":1048576,"synthesis_timeout_ms":timeout.as_millis() as u64},
-                "accepted_delivery_modes":modes,"accepted_audio_formats":formats
+                "accepted_audio_deliveries":offers
             }),
         )?)
         .await?;
-    let initialized = result_as::<InitializeResult>(provider.response("init").await?)?;
+    let initialized = result_as::<RuntimeInitializeResult>(provider.response("init").await?)?;
     if !initialized.ready
-        || initialized.delivery_mode != delivery
-        || !formats.contains(&initialized.audio_format.as_str())
-        || !hello.audio_formats.contains(&initialized.audio_format)
-        || initialized.options_schema_version == 0
+        || initialized.audio_delivery.mode != delivery
+        || !offers.contains(&initialized.audio_delivery)
+        || !hello.audio_deliveries.contains(&initialized.audio_delivery)
     {
         return Err("provider returned an invalid initialization result".into());
     }
+    verify_utterance_schema_digest(
+        &initialized.utterance_options_schema,
+        &initialized.utterance_options_schema_digest,
+    )?;
 
     provider
         .send(&Request::new(
             "synth",
             "synthesis.start",
-            json!({"text":"UtterPipe conformance."}),
+            json!({"text":"UtterPipe conformance.","utterance_options":{}}),
         )?)
         .await?;
     let mut tracker =
-        SynthesisTracker::new_for_format("synth", 1_048_576, initialized.audio_format);
+        SynthesisTracker::new_for_format("synth", 1_048_576, initialized.audio_delivery.format);
     while !tracker.is_done() {
         let frame = provider.next().await?;
         match frame.kind {
@@ -321,4 +302,95 @@ fn result_as<T: serde::de::DeserializeOwned>(
         .outcome
         .map_err(|error| format!("provider returned {}: {}", error.code, error.message))?;
     Ok(serde_json::from_value(result)?)
+}
+
+fn validate_hello(
+    hello: &HelloResult,
+    expected_provider: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
+    if hello.protocol != "utterpipe.tts"
+        || hello.version != 2
+        || hello.framing != "UTP1"
+        || hello.provider.slug != expected_provider
+        || !valid_slug(&hello.provider.slug)
+        || hello.utterance_schema_profile != UTTERANCE_SCHEMA_PROFILE
+        || !hello
+            .capabilities
+            .iter()
+            .any(|item| item == Capability::SYNTHESIS)
+    {
+        return Err("provider hello violates mandatory v2 identity or capabilities".into());
+    }
+    if has_duplicates(&hello.capabilities)
+        || has_duplicates(&hello.audio_deliveries)
+        || !hello
+            .audio_deliveries
+            .iter()
+            .any(|item| item.mode == DeliveryMode::Complete)
+        || hello.audio_deliveries.iter().any(|delivery| {
+            RegisteredAudioFormat::parse(&delivery.format).is_none_or(|format| {
+                match delivery.mode {
+                    DeliveryMode::Complete => !format.supports_complete(),
+                    DeliveryMode::Incremental => !format.supports_incremental(),
+                }
+            })
+        })
+    {
+        return Err("provider hello contains invalid audio delivery pairs".into());
+    }
+    validate_fixed_schema(&hello.provider_options_schema, false)?;
+    validate_fixed_schema(&hello.management_options_schema, true)?;
+    if hello.catalogs.len() > 32
+        || hello.import_kinds.len() > 16
+        || hello
+            .capabilities
+            .iter()
+            .any(|item| item == Capability::CATALOG)
+            != !hello.catalogs.is_empty()
+        || hello
+            .capabilities
+            .iter()
+            .any(|item| item == Capability::ASSET_IMPORT)
+            != !hello.import_kinds.is_empty()
+    {
+        return Err("provider hello contains inconsistent descriptors".into());
+    }
+    Ok(())
+}
+
+fn validate_fixed_schema(
+    schema: &Value,
+    management: bool,
+) -> Result<(), Box<dyn std::error::Error>> {
+    if serde_json::to_vec(schema)?.len() > 262_144 {
+        return Err("fixed provider-options schema exceeds its byte limit".into());
+    }
+    let root = schema
+        .as_object()
+        .ok_or("fixed provider-options schema must be an object")?;
+    if root.get("$schema").and_then(Value::as_str)
+        != Some("https://json-schema.org/draft/2020-12/schema")
+        || root.get("type").and_then(Value::as_str) != Some("object")
+        || root.get("additionalProperties").and_then(Value::as_bool) != Some(false)
+        || !root.get("properties").is_some_and(Value::is_object)
+        || management
+            && (root
+                .get("required")
+                .and_then(Value::as_array)
+                .is_some_and(|required| !required.is_empty())
+                || root
+                    .get("minProperties")
+                    .and_then(Value::as_u64)
+                    .is_some_and(|minimum| minimum > 0))
+    {
+        return Err("fixed provider-options schema has an invalid closed root".into());
+    }
+    Ok(())
+}
+
+fn has_duplicates<T: PartialEq>(items: &[T]) -> bool {
+    items
+        .iter()
+        .enumerate()
+        .any(|(index, item)| items[..index].contains(item))
 }
