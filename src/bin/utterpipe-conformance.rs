@@ -228,17 +228,33 @@ async fn run_delivery(
         .map_err(|_| "provider product version is not SemVer 2.0")?;
     if delivery == DeliveryMode::Incremental
         && (!hello.delivery_modes.contains(&DeliveryMode::Incremental)
-            || !hello
-                .audio_formats
-                .iter()
-                .any(|format| format == "audio/pcm;codec=pcm_s16le"))
+            || !hello.audio_formats.iter().any(|format| {
+                matches!(
+                    format.as_str(),
+                    "audio/pcm;codec=pcm_s16le" | "audio/mpeg" | "audio/ogg;codecs=opus"
+                )
+            }))
     {
         return Err("provider does not advertise incremental delivery".into());
     }
 
-    let (modes, formats) = match delivery {
-        DeliveryMode::Complete => (json!(["complete"]), json!(["audio/wav;codec=pcm_s16le"])),
-        DeliveryMode::Incremental => (json!(["incremental"]), json!(["audio/pcm;codec=pcm_s16le"])),
+    let (modes, formats): (Value, Vec<&str>) = match delivery {
+        DeliveryMode::Complete => (
+            json!(["complete"]),
+            vec![
+                "audio/ogg;codecs=opus",
+                "audio/mpeg",
+                "audio/wav;codec=pcm_s16le",
+            ],
+        ),
+        DeliveryMode::Incremental => (
+            json!(["incremental"]),
+            vec![
+                "audio/ogg;codecs=opus",
+                "audio/mpeg",
+                "audio/pcm;codec=pcm_s16le",
+            ],
+        ),
     };
     provider
         .send(&Request::new(
@@ -253,13 +269,10 @@ async fn run_delivery(
         )?)
         .await?;
     let initialized = result_as::<InitializeResult>(provider.response("init").await?)?;
-    let expected_format = match delivery {
-        DeliveryMode::Complete => "audio/wav;codec=pcm_s16le",
-        DeliveryMode::Incremental => "audio/pcm;codec=pcm_s16le",
-    };
     if !initialized.ready
         || initialized.delivery_mode != delivery
-        || initialized.audio_format != expected_format
+        || !formats.contains(&initialized.audio_format.as_str())
+        || !hello.audio_formats.contains(&initialized.audio_format)
         || initialized.options_schema_version == 0
     {
         return Err("provider returned an invalid initialization result".into());
@@ -272,7 +285,8 @@ async fn run_delivery(
             json!({"text":"UtterPipe conformance."}),
         )?)
         .await?;
-    let mut tracker = SynthesisTracker::new("synth", 1_048_576);
+    let mut tracker =
+        SynthesisTracker::new_for_format("synth", 1_048_576, initialized.audio_format);
     while !tracker.is_done() {
         let frame = provider.next().await?;
         match frame.kind {

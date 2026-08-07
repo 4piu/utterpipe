@@ -3,7 +3,7 @@
 use serde::Deserialize;
 use thiserror::Error;
 
-use crate::audio::{self, PcmFormat};
+use crate::audio::{self, PcmFormat, RegisteredAudioFormat};
 use crate::framing::{Frame, FrameKind, MAX_INCREMENTAL_AUDIO_FRAME_BYTES};
 use crate::message::{AudioMetadata, Event, Response, SynthesisResult};
 
@@ -32,7 +32,9 @@ enum State {
     Waiting,
     CompletePending(AudioMetadata),
     Incremental {
-        format: PcmFormat,
+        format_name: String,
+        format: RegisteredAudioFormat,
+        pcm: Option<PcmFormat>,
         bytes: u64,
         frames: u64,
     },
@@ -47,6 +49,7 @@ enum State {
 pub struct SynthesisTracker {
     request_id: String,
     max_audio_bytes: u64,
+    expected_format: Option<String>,
     state: State,
 }
 
@@ -55,6 +58,20 @@ impl SynthesisTracker {
         Self {
             request_id: request_id.into(),
             max_audio_bytes: u64::from(max_audio_bytes),
+            expected_format: None,
+            state: State::Waiting,
+        }
+    }
+
+    pub fn new_for_format(
+        request_id: impl Into<String>,
+        max_audio_bytes: u32,
+        expected_format: impl Into<String>,
+    ) -> Self {
+        Self {
+            request_id: request_id.into(),
+            max_audio_bytes: u64::from(max_audio_bytes),
+            expected_format: Some(expected_format.into()),
             state: State::Waiting,
         }
     }
@@ -66,16 +83,22 @@ impl SynthesisTracker {
         let begin: AudioBegin =
             serde_json::from_value(serde_json::Value::Object(event.params.clone()))
                 .map_err(|_| HostError::InvalidMetadata)?;
-        if begin.request_id != self.request_id || begin.format != "audio/pcm;codec=pcm_s16le" {
+        if begin.request_id != self.request_id
+            || self
+                .expected_format
+                .as_ref()
+                .is_some_and(|expected| expected != &begin.format)
+        {
             return Err(HostError::InvalidMetadata);
         }
-        let format = PcmFormat {
-            sample_rate_hz: begin.sample_rate_hz,
-            channels: begin.channels,
-        };
-        format.validate()?;
+        let format = RegisteredAudioFormat::parse(&begin.format)
+            .filter(|format| format.supports_incremental())
+            .ok_or(HostError::InvalidMetadata)?;
+        let pcm = validate_sample_metadata(format, begin.sample_rate_hz, begin.channels)?;
         self.state = State::Incremental {
+            format_name: begin.format,
             format,
+            pcm,
             bytes: 0,
             frames: 0,
         };
@@ -98,6 +121,13 @@ impl SynthesisTracker {
                 ));
             }
         };
+        if self
+            .expected_format
+            .as_ref()
+            .is_some_and(|expected| expected != &result.audio.format)
+        {
+            return Err(HostError::InvalidMetadata);
+        }
         match &self.state {
             State::Waiting => {
                 validate_complete_metadata(&result.audio, self.max_audio_bytes)?;
@@ -105,17 +135,24 @@ impl SynthesisTracker {
                 Ok(())
             }
             State::Incremental {
+                format_name,
                 format,
+                pcm,
                 bytes,
                 frames,
             } => {
                 if *bytes == 0
                     || *frames == 0
-                    || result.audio.format != "audio/pcm;codec=pcm_s16le"
-                    || result.audio.sample_rate_hz != format.sample_rate_hz
-                    || result.audio.channels != format.channels
+                    || result.audio.format != *format_name
                     || result.audio.byte_length != *bytes
                     || result.audio.frame_count != Some(*frames)
+                    || validate_sample_metadata(
+                        *format,
+                        result.audio.sample_rate_hz,
+                        result.audio.channels,
+                    )
+                    .ok()
+                        != Some(*pcm)
                 {
                     return Err(HostError::CountMismatch);
                 }
@@ -135,26 +172,31 @@ impl SynthesisTracker {
                 if metadata.byte_length != frame.payload.len() as u64 {
                     return Err(HostError::CountMismatch);
                 }
-                let format = audio::validate_pcm16_wave(&frame.payload)?;
-                if metadata.sample_rate_hz != format.sample_rate_hz
-                    || metadata.channels != format.channels
+                if RegisteredAudioFormat::parse(&metadata.format)
+                    == Some(RegisteredAudioFormat::PcmWave)
                 {
-                    return Err(HostError::InvalidMetadata);
+                    let format = audio::validate_pcm16_wave(&frame.payload)?;
+                    if metadata.sample_rate_hz != Some(format.sample_rate_hz)
+                        || metadata.channels != Some(format.channels)
+                    {
+                        return Err(HostError::InvalidMetadata);
+                    }
                 }
                 self.state = State::Done;
                 Ok(())
             }
             State::Incremental {
-                format,
-                bytes,
-                frames,
+                pcm, bytes, frames, ..
             } => {
-                if frame.payload.len() > MAX_INCREMENTAL_AUDIO_FRAME_BYTES as usize {
+                if frame.payload.is_empty()
+                    || frame.payload.len() > MAX_INCREMENTAL_AUDIO_FRAME_BYTES as usize
+                {
                     return Err(HostError::OutputTooLarge);
                 }
-                format
-                    .validate_pcm(&frame.payload)
-                    .map_err(|_| HostError::MisalignedAudio)?;
+                if let Some(pcm) = pcm {
+                    pcm.validate_pcm(&frame.payload)
+                        .map_err(|_| HostError::MisalignedAudio)?;
+                }
                 *bytes = bytes
                     .checked_add(frame.payload.len() as u64)
                     .ok_or(HostError::OutputTooLarge)?;
@@ -182,24 +224,47 @@ impl SynthesisTracker {
 struct AudioBegin {
     request_id: String,
     format: String,
-    sample_rate_hz: u32,
-    channels: u16,
+    #[serde(default, deserialize_with = "deserialize_non_null_option")]
+    sample_rate_hz: Option<u32>,
+    #[serde(default, deserialize_with = "deserialize_non_null_option")]
+    channels: Option<u16>,
 }
 
 fn validate_complete_metadata(metadata: &AudioMetadata, limit: u64) -> Result<(), HostError> {
-    if metadata.format != "audio/wav;codec=pcm_s16le"
-        || metadata.frame_count.is_some()
-        || metadata.byte_length == 0
-        || metadata.byte_length > limit
-    {
+    let format = RegisteredAudioFormat::parse(&metadata.format)
+        .filter(|format| format.supports_complete())
+        .ok_or(HostError::InvalidMetadata)?;
+    if metadata.frame_count.is_some() || metadata.byte_length == 0 || metadata.byte_length > limit {
         return Err(HostError::InvalidMetadata);
     }
-    PcmFormat {
-        sample_rate_hz: metadata.sample_rate_hz,
-        channels: metadata.channels,
+    validate_sample_metadata(format, metadata.sample_rate_hz, metadata.channels).map(|_| ())
+}
+
+fn validate_sample_metadata(
+    format: RegisteredAudioFormat,
+    sample_rate_hz: Option<u32>,
+    channels: Option<u16>,
+) -> Result<Option<PcmFormat>, HostError> {
+    if format.requires_sample_metadata() {
+        let pcm = PcmFormat {
+            sample_rate_hz: sample_rate_hz.ok_or(HostError::InvalidMetadata)?,
+            channels: channels.ok_or(HostError::InvalidMetadata)?,
+        };
+        pcm.validate().map_err(|_| HostError::InvalidMetadata)?;
+        Ok(Some(pcm))
+    } else if sample_rate_hz.is_none() && channels.is_none() {
+        Ok(None)
+    } else {
+        Err(HostError::InvalidMetadata)
     }
-    .validate()
-    .map_err(|_| HostError::InvalidMetadata)
+}
+
+fn deserialize_non_null_option<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    T::deserialize(deserializer).map(Some)
 }
 
 #[cfg(test)]
@@ -247,5 +312,54 @@ mod tests {
             tracker.accept_response(&terminal),
             Err(HostError::CountMismatch)
         ));
+    }
+
+    #[test]
+    fn incremental_encoded_frames_have_arbitrary_boundaries() {
+        let mut tracker = SynthesisTracker::new("s1", 100);
+        let begin = Event::new(
+            "synthesis.audio_begin",
+            json!({"request_id":"s1","format":"audio/ogg;codecs=opus"}),
+        )
+        .unwrap();
+        tracker.accept_event(&begin).unwrap();
+        tracker.accept_audio(&Frame::audio(vec![1])).unwrap();
+        tracker.accept_audio(&Frame::audio(vec![2, 3, 4])).unwrap();
+        let terminal = Response::success(
+            "s1",
+            json!({"audio":{"format":"audio/ogg;codecs=opus","byte_length":4,"frame_count":2}}),
+        )
+        .unwrap();
+        tracker.accept_response(&terminal).unwrap();
+        assert!(tracker.is_done());
+    }
+
+    #[test]
+    fn encoded_streams_forbid_sample_metadata() {
+        let mut tracker = SynthesisTracker::new("s1", 100);
+        let begin = Event::new(
+            "synthesis.audio_begin",
+            json!({"request_id":"s1","format":"audio/mpeg","sample_rate_hz":24000,"channels":1}),
+        )
+        .unwrap();
+        assert!(matches!(
+            tracker.accept_event(&begin),
+            Err(HostError::InvalidMetadata)
+        ));
+    }
+
+    #[test]
+    fn complete_encoded_delivery_is_transport_validated() {
+        let mut tracker = SynthesisTracker::new("s1", 100);
+        let response = Response::success(
+            "s1",
+            json!({"audio":{"format":"audio/mpeg","byte_length":3}}),
+        )
+        .unwrap();
+        tracker.accept_response(&response).unwrap();
+        tracker
+            .accept_audio(&Frame::audio(vec![0xff, 0xfb, 0x90]))
+            .unwrap();
+        assert!(tracker.is_done());
     }
 }

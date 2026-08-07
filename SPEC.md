@@ -40,7 +40,7 @@ Protocol v1 does not define:
 - provider binary installation or update;
 - model-specific synthesis controls;
 - SSML;
-- compressed or containerized incremental audio;
+- codecs and containers other than the explicitly registered v1 formats;
 - concurrent synthesis;
 - a shared provider daemon;
 - remote IPC authentication;
@@ -80,9 +80,10 @@ Protocol v1 does not define:
   available after synthesis finishes.
 
 **Incremental delivery**
-: The provider makes sequential PCM samples available while synthesis is still
-  running. This describes provider output timing, not whether either process
-  uses memory buffers.
+: The provider makes sequential audio bytes available while synthesis is still
+  running. The bytes may be raw samples or part of a self-describing encoded
+  stream. This describes provider output timing, not whether either process
+  uses bounded buffers.
 
 **Prebuffer**
 : A bounded amount of incremental audio a host may retain before starting the
@@ -211,13 +212,19 @@ With complete delivery, a successful synthesis response declares the next
 frame's metadata and exact byte length. One audio frame MUST immediately follow
 that response. No other frame may be interleaved.
 
-With incremental delivery, a `synthesis.audio_begin` event declares the sample
+With incremental delivery, a `synthesis.audio_begin` event declares the audio
 format and MUST be immediately followed by the first audio frame. Further audio
 and control frames may alternate until the synthesis response terminates the
-request. Each audio payload contains interleaved little-endian signed PCM16
-samples and its length MUST be a nonzero multiple of `channels * 2`. A single
-incremental audio frame MUST NOT exceed 1,048,576 bytes, and cumulative audio
-MUST NOT exceed the negotiated `max_audio_bytes`.
+request. A single incremental audio frame MUST NOT exceed 1,048,576 bytes, and
+cumulative transported audio MUST NOT exceed the negotiated `max_audio_bytes`.
+
+For raw PCM, each frame contains consecutive interleaved little-endian signed
+PCM16 samples and its length MUST be a nonzero multiple of `channels * 2`. For
+an encoded stream, frame boundaries are arbitrary transport chunk boundaries:
+they have no container-page, packet, codec-frame, or seek semantics. The host
+MUST concatenate payloads exactly in order before or while decoding. A provider
+MUST NOT delay an incremental encoded stream merely to align codec boundaries
+or to accumulate the complete response.
 
 Audio frames are provider-to-host only in v1.
 
@@ -380,7 +387,9 @@ Successful result:
   "delivery_modes": ["complete", "incremental"],
   "audio_formats": [
     "audio/wav;codec=pcm_s16le",
-    "audio/pcm;codec=pcm_s16le"
+    "audio/pcm;codec=pcm_s16le",
+    "audio/mpeg",
+    "audio/ogg;codecs=opus"
   ]
 }
 ```
@@ -398,9 +407,22 @@ Requirements:
 - Every provider MUST advertise `complete` delivery and
   `audio/wav;codec=pcm_s16le`.
 - A provider MAY also advertise `incremental` delivery. If it does, it MUST
-  advertise `audio/pcm;codec=pcm_s16le`, emit samples before synthesis finishes
-  whenever its engine makes them available, and MUST NOT accumulate the whole
-  result merely to divide it into frames afterward.
+  advertise at least one compatible incremental format and emit bytes before
+  synthesis finishes whenever its engine or upstream transport makes them
+  available. It MUST NOT accumulate the whole result merely to divide it into
+  frames afterward.
+- Protocol v1 registers these exact, case-sensitive format strings and delivery
+  combinations:
+
+  | Format | Payload | Complete | Incremental | Sample metadata |
+  | --- | --- | --- | --- | --- |
+  | `audio/wav;codec=pcm_s16le` | self-describing PCM16 RIFF/WAVE | yes | no | required |
+  | `audio/pcm;codec=pcm_s16le` | raw interleaved PCM16LE | no | yes | required |
+  | `audio/mpeg` | self-describing MP3 stream | yes | yes | omitted |
+  | `audio/ogg;codecs=opus` | self-describing Ogg Opus stream | yes | yes | omitted |
+
+  Unknown strings and unregistered delivery/format pairs are incompatible in
+  protocol v1. AAC and FLAC are intentionally not registered yet.
 - Capability booleans are promises. A method advertised as supported MUST NOT
   later return `method_not_supported` in a valid session.
 - Hello itself is side-effect-free and network-free.
@@ -431,6 +453,8 @@ Request:
     },
     "accepted_delivery_modes": ["incremental", "complete"],
     "accepted_audio_formats": [
+      "audio/ogg;codecs=opus",
+      "audio/mpeg",
       "audio/pcm;codec=pcm_s16le",
       "audio/wav;codec=pcm_s16le"
     ]
@@ -473,10 +497,11 @@ Requirements:
 - Runtime selection fields MUST be nonempty. A management provider MAY accept an
   empty model or voice only when the requested management method does not need
   it.
-- The accepted arrays are ordered by host preference. A provider MUST choose one
-  offered delivery mode and its compatible offered audio format. `complete`
-  uses `audio/wav;codec=pcm_s16le`; `incremental` uses
-  `audio/pcm;codec=pcm_s16le`.
+- The accepted arrays are ordered independently by host preference. A provider
+  MUST choose one offered delivery mode and one offered audio format that form
+  a registered compatible pair from section 9. A host MUST support and accept
+  the pair it offers; negotiation is not a request for provider-side transcoding
+  unless the provider's own specification promises that behavior.
 - A successful initialization MUST return `ready: true` and a positive integer
   `options_schema_version`. Readiness failures are error responses rather than
   `ready: false` results.
@@ -548,7 +573,8 @@ The provider MUST immediately write one audio frame whose payload length equals
 `byte_length`. It MUST NOT emit the successful response until all audio is ready
 to write. A synthesis failure produces an error response and no audio frame.
 
-The WAV container MUST:
+For `audio/wav;codec=pcm_s16le`, `sample_rate_hz` and `channels` are required and
+the WAV container MUST:
 
 - be RIFF/WAVE with little-endian signed 16-bit PCM;
 - use one or two channels;
@@ -556,12 +582,21 @@ The WAV container MUST:
 - contain finite, internally consistent sizes;
 - fit within the negotiated byte limit.
 
-The host MUST treat all metadata as untrusted and perform its own signature,
-decoder, channel, duration, and byte-limit validation.
+For `audio/mpeg` or `audio/ogg;codecs=opus`, `sample_rate_hz` and `channels` MUST
+be omitted because the stream is self-describing. The provider relays the
+encoded entity-body bytes without decoding, codec parsing, or rewriting. The
+complete result still uses exactly one audio frame.
+
+The host MUST treat all metadata and payload bytes as untrusted. Its decoder
+performs the one authoritative signature, container, codec, channel, sample
+rate, malformed/truncated-stream, decoded-duration, and decoded-queue
+validation pass. The provider still enforces its upstream transport and wire
+byte limits; duplicated byte counting across the process boundary is required.
 
 #### 11.2.2 Incremental delivery
 
-The provider first sends this event when the first samples are ready:
+For raw PCM, the provider first sends this event when the first samples are
+ready:
 
 ```json
 {
@@ -603,10 +638,34 @@ After the final audio frame, the provider sends the terminal response:
 number of audio frames. Both MUST exactly match what was sent. No audio frame
 may follow the terminal response.
 
+For `audio/mpeg` or `audio/ogg;codecs=opus`, the corresponding begin event is:
+
+```json
+{
+  "kind": "event",
+  "event": "synthesis.audio_begin",
+  "params": {
+    "request_id": "synth-1",
+    "format": "audio/ogg;codecs=opus"
+  }
+}
+```
+
+Its terminal `audio` object contains `format`, `byte_length`, and
+`frame_count`; `sample_rate_hz` and `channels` MUST be omitted. Encoded audio
+frames are arbitrary nonempty consecutive byte ranges of the one stream. The
+provider's HTTP client, when applicable, removes HTTP transfer framing; it MUST
+relay only entity-body bytes and MUST NOT interpret UtterPipe frames as codec
+boundaries.
+
 A host MAY retain a bounded prebuffer before opening or feeding the output
-device. It MUST validate every frame, enforce the cumulative byte/deadline
-limits, and use a bounded playback queue. Pipe backpressure and the host's
-prebuffer policy are transport/playback behavior, not delivery-mode changes.
+device. For encoded delivery it MUST use a bounded encoded-input queue feeding
+one decoder and a separate bounded decoded-PCM queue feeding playback. A
+duration-based prebuffer, including the recommended 200 ms default, is measured
+from decoded samples. The host MUST validate every protocol frame, enforce the
+cumulative transported-byte and deadline limits, and enforce independent
+decoded-duration and queue limits. Pipe backpressure and the host's prebuffer
+policy are transport/playback behavior, not delivery-mode changes.
 
 If synthesis fails after `synthesis.audio_begin`, the provider sends a terminal
 error response and no further audio. The host stops and discards queued samples;
@@ -1049,10 +1108,12 @@ UtterPipe namespace in platform-appropriate per-user data/cache locations.
   (for example an HTTP bridge) and MUST be documented by that provider.
 - Endpoint, credentials, model, voice, and options are fixed at initialization;
   synthesis text cannot redirect the provider or select new authority.
-- Hosts MUST enforce deadlines, frame/audio limits, stderr limits, exact child
-  cleanup, and independent decoder preflight for complete audio.
-- For incremental delivery, hosts MUST bound the prebuffer/playback queue,
-  validate PCM frame alignment before enqueueing, and stop rather than retry
+- Hosts MUST enforce deadlines, transported frame/audio limits, decoded-duration
+  and queue limits, stderr limits, exact child cleanup, and independent decoder
+  validation. Encoded payload validation and decoding happen once in the host,
+  not redundantly in the provider.
+- For incremental delivery, hosts MUST bound both encoded and decoded queues,
+  validate raw PCM frame alignment before enqueueing, and stop rather than retry
   after a partial-output failure.
 - Providers MUST document environment variables they consume. They MUST ignore
   unrelated environment variables for configuration.
@@ -1091,8 +1152,9 @@ A conforming provider MUST pass tests for:
 - inspect side-effect freedom;
 - option and selection rejection;
 - required complete PCM WAV synthesis and byte-length agreement;
-- incremental PCM timing, frame alignment, cumulative counts, bounded
-  backpressure, partial failure, and cancellation when advertised;
+- every optional advertised format/delivery pair, including exact encoded byte
+  relay, arbitrary encoded frame boundaries, cumulative counts, bounded
+  backpressure, malformed/truncated payloads, partial failure, and cancellation;
 - repeated sequential synthesis in one runtime process, single-active-request
   enforcement, and prompt `busy` responses for disallowed concurrent methods;
 - cancellation behavior when advertised;
@@ -1116,9 +1178,11 @@ A conforming host MUST pass tests for:
 - oversized control/audio lengths before allocation;
 - wrong provider identity and incompatible protocol;
 - missing, extra, truncated, or interleaved audio frames;
-- incremental begin/terminal ordering, inconsistent metadata, cumulative
-  overflow, queue bounds, underrun recovery, and partial-output failure;
-- invalid WAV signatures/metadata/decoded duration;
+- incremental begin/terminal ordering, forbidden or missing sample metadata,
+  cumulative overflow, encoded and decoded queue bounds, underrun recovery, and
+  partial-output failure;
+- invalid WAV, MP3, and Ogg Opus signatures/containers/codecs/metadata, truncated
+  streams, and excessive decoded duration;
 - provider timeout, crash, stuck cancellation, stderr flood, and process-tree
   cleanup;
 - no prepare/download/prompt during unattended runtime startup.
@@ -1134,8 +1198,9 @@ The project accepted these implementation defaults on 2026-08-06:
    public release waits for final name clearance.
 2. The protocol, conformance tools, and permissive first-party providers use
    Apache-2.0 unless an engine integration requires another license.
-3. Complete PCM16 WAV delivery is mandatory. Incremental PCM16 delivery is an
-   optional negotiated capability in Protocol v1.
+3. Complete PCM16 WAV delivery is mandatory. Incremental PCM16, complete or
+   incremental MP3, and complete or incremental Ogg Opus are optional negotiated
+   capabilities in Protocol v1.
 4. The first host defaults to neutral shared per-user provider data roots.
 
 Protocol publication still requires name clearance and a passing conformance

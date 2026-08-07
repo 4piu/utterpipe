@@ -925,8 +925,8 @@ async fn synthesize(
                     audio: AudioMetadata {
                         format: WAVE_FORMAT.into(),
                         byte_length: wave.len() as u64,
-                        sample_rate_hz: format.sample_rate_hz,
-                        channels: format.channels,
+                        sample_rate_hz: Some(format.sample_rate_hz),
+                        channels: Some(format.channels),
                         frame_count: None,
                     },
                 },
@@ -989,8 +989,8 @@ async fn synthesize(
                     audio: AudioMetadata {
                         format: PCM_FORMAT.into(),
                         byte_length: bytes,
-                        sample_rate_hz: format.sample_rate_hz,
-                        channels: format.channels,
+                        sample_rate_hz: Some(format.sample_rate_hz),
+                        channels: Some(format.channels),
                         frame_count: Some(u64::from(options.frames)),
                     },
                 },

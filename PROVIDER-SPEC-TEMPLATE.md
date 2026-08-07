@@ -89,10 +89,11 @@ advertise a capability that is planned but absent.
 }
 ```
 
-Every provider supports `complete`. Add `incremental` and
-`audio/pcm;codec=pcm_s16le` only when samples genuinely become available before
-synthesis finishes. Do not use transport chunking after full generation to
-claim incremental delivery.
+Every provider supports complete PCM16 WAV. It may additionally advertise raw
+PCM16, MP3, and/or Ogg Opus using only the delivery/format pairs registered by
+the protocol. Add `incremental` only when bytes genuinely become available
+before synthesis finishes. Do not use transport chunking after full generation
+to claim incremental delivery.
 
 ## 7. Provider options
 
@@ -180,9 +181,13 @@ Specify:
 - engine parameters and fixed defaults;
 - output sample rate/channels/sample type;
 - complete PCM16 WAV conversion and clipping policy;
-- whether incremental PCM16 delivery is supported, including first-sample
-  behavior, chunk boundaries, backpressure, and whether engine callbacks are
-  genuinely concurrent with generation;
+- every advertised output format and delivery pairing;
+- for incremental raw PCM, first-sample behavior, alignment, backpressure, and
+  whether engine callbacks are genuinely concurrent with generation;
+- for incremental encoded streams, the upstream entity-body mapping, prompt
+  relay behavior, arbitrary transport chunk boundaries, and backpressure;
+- provider-side transport/status/byte-limit checks and the explicit absence of
+  codec decoding or container validation delegated to the host;
 - maximum-output prediction/enforcement;
 - timeout behavior;
 - deterministic seed policy, if any;
@@ -257,8 +262,9 @@ Every provider tests:
 - missing/corrupt/incompatible model and voice;
 - exact option/schema validation;
 - bounded valid complete PCM16 WAV output;
-- incremental PCM ordering, timing, counts, backpressure, cancellation, and
-  partial failure when advertised;
+- every optional delivery/format pair, including exact encoded-byte relay,
+  arbitrary encoded frame boundaries, timing, counts, backpressure,
+  cancellation, and partial failure when advertised;
 - Unicode, punctuation, numbers, paths, and empty/invalid input;
 - cold/warm latency, real-time factor, and peak memory;
 - cancellation if advertised;

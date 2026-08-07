@@ -2,6 +2,43 @@
 
 use thiserror::Error;
 
+pub const PCM_WAVE_FORMAT: &str = "audio/wav;codec=pcm_s16le";
+pub const RAW_PCM_FORMAT: &str = "audio/pcm;codec=pcm_s16le";
+pub const MP3_FORMAT: &str = "audio/mpeg";
+pub const OGG_OPUS_FORMAT: &str = "audio/ogg;codecs=opus";
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RegisteredAudioFormat {
+    PcmWave,
+    RawPcm,
+    Mp3,
+    OggOpus,
+}
+
+impl RegisteredAudioFormat {
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            PCM_WAVE_FORMAT => Some(Self::PcmWave),
+            RAW_PCM_FORMAT => Some(Self::RawPcm),
+            MP3_FORMAT => Some(Self::Mp3),
+            OGG_OPUS_FORMAT => Some(Self::OggOpus),
+            _ => None,
+        }
+    }
+
+    pub fn supports_complete(self) -> bool {
+        !matches!(self, Self::RawPcm)
+    }
+
+    pub fn supports_incremental(self) -> bool {
+        !matches!(self, Self::PcmWave)
+    }
+
+    pub fn requires_sample_metadata(self) -> bool {
+        matches!(self, Self::PcmWave | Self::RawPcm)
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct PcmFormat {
     pub sample_rate_hz: u32,

@@ -69,7 +69,9 @@ target/debug/utterpipe-conformance \
 
 `complete` is the default because it is mandatory for every v1 provider. Use
 `--delivery incremental` or `both` only when the provider advertises genuine
-incremental PCM generation. Provider options can be supplied as one startup
+incremental output. V1 optionally carries raw PCM16, MP3, or Ogg Opus; encoded
+bytes remain untouched by the provider and are validated and decoded by the
+host. Provider options can be supplied as one startup
 object with `--options-json '{"sample_rate_hz":24000}'`.
 Providers that require prepared assets can be tested against existing absolute
 roots with `--data-dir /absolute/data --cache-dir /absolute/cache`; the runner
@@ -88,8 +90,8 @@ shared runtime leases, and cross-process mutation exclusion.
   writes;
 - `json` and `message`: recursive duplicate-key rejection, strict envelopes,
   extensible typed protocol objects, and stable error codes;
-- `audio` and `client`: defensive PCM/WAV checks and complete/incremental host
-  sequencing;
+- `audio` and `client`: registered PCM/WAV/MP3/Ogg Opus formats, defensive
+  transport checks, and complete/incremental host sequencing;
 - `fake`: responsive provider state machine with deterministic synthesis;
 - `store`: example interprocess mutation locks, immutable versions, atomic
   active-version replacement, shared leases, and removal exclusion.

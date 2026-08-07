@@ -349,8 +349,18 @@ pub struct InitializeResult {
 pub struct AudioMetadata {
     pub format: String,
     pub byte_length: u64,
-    pub sample_rate_hz: u32,
-    pub channels: u16,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_non_null_option"
+    )]
+    pub sample_rate_hz: Option<u32>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_non_null_option"
+    )]
+    pub channels: Option<u16>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -724,6 +734,10 @@ mod tests {
         let audio = serde_json::from_value::<AudioMetadata>(serde_json::json!({
             "format":"audio/pcm;codec=pcm_s16le","byte_length":2,
             "sample_rate_hz":24000,"channels":1,"frame_count":null
+        }));
+        assert!(audio.is_err());
+        let audio = serde_json::from_value::<AudioMetadata>(serde_json::json!({
+            "format":"audio/mpeg","byte_length":2,"sample_rate_hz":null
         }));
         assert!(audio.is_err());
     }
