@@ -66,7 +66,8 @@ jobs:
           mkdir -p "$package_root" "$dist"
           cp "target/$TARGET/release/utterpipe-conformance" "$package_root/"
           cp "target/$TARGET/release/utterpipe-fake" "$package_root/"
-          cp README.md SPEC.md PROVIDER-SPEC-TEMPLATE.md LICENSE install.sh install.ps1 "$package_root/"
+          cp README.md LICENSE install.sh install.ps1 "$package_root/"
+          cp -R docs "$package_root/"
 
           archive="$dist/$ARCHIVE_NAME.tar.gz"
           tar -C "$RUNNER_TEMP" -czf "$archive" "$ARCHIVE_NAME"
@@ -129,7 +130,8 @@ jobs:
           New-Item -ItemType Directory -Force -Path $packageRoot, $dist | Out-Null
           Copy-Item "target/$env:TARGET/release/utterpipe-conformance.exe" $packageRoot
           Copy-Item "target/$env:TARGET/release/utterpipe-fake.exe" $packageRoot
-          Copy-Item "README.md", "SPEC.md", "PROVIDER-SPEC-TEMPLATE.md", "LICENSE", "install.sh", "install.ps1" $packageRoot
+          Copy-Item "README.md", "LICENSE", "install.sh", "install.ps1" $packageRoot
+          Copy-Item "docs" $packageRoot -Recurse
 
           $archive = Join-Path $dist "$env:ARCHIVE_NAME.zip"
           Compress-Archive -Path $packageRoot -DestinationPath $archive -CompressionLevel Optimal

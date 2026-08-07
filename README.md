@@ -7,8 +7,8 @@ stdio pipes; it does not load provider code into a host process.
 
 This repository contains:
 
-- [Protocol v1](SPEC.md) defines the normative process and wire contract.
-- [Provider specification template](PROVIDER-SPEC-TEMPLATE.md) defines the
+- [Protocol v1](docs/SPEC.md) defines the normative process and wire contract.
+- [Provider specification template](docs/PROVIDER-SPEC-TEMPLATE.md) defines the
   decisions every provider repository must make explicitly.
 - the `utterpipe` Rust library, with framing, strict envelopes and shared wire
   types, PCM16 WAV validation, host synthesis sequencing, and fake-store
