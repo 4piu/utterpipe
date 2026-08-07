@@ -340,18 +340,20 @@ fn validate_hello(
     }
     validate_fixed_schema(&hello.provider_options_schema, false)?;
     validate_fixed_schema(&hello.management_options_schema, true)?;
+    let has_catalog_capability = hello
+        .capabilities
+        .iter()
+        .any(|item| item == Capability::CATALOG);
+    let catalogs_declared = !hello.catalogs.is_empty();
+    let has_import_capability = hello
+        .capabilities
+        .iter()
+        .any(|item| item == Capability::ASSET_IMPORT);
+    let import_kinds_declared = !hello.import_kinds.is_empty();
     if hello.catalogs.len() > 32
         || hello.import_kinds.len() > 16
-        || hello
-            .capabilities
-            .iter()
-            .any(|item| item == Capability::CATALOG)
-            != !hello.catalogs.is_empty()
-        || hello
-            .capabilities
-            .iter()
-            .any(|item| item == Capability::ASSET_IMPORT)
-            != !hello.import_kinds.is_empty()
+        || has_catalog_capability != catalogs_declared
+        || has_import_capability != import_kinds_declared
     {
         return Err("provider hello contains inconsistent descriptors".into());
     }
