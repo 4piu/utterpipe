@@ -7,7 +7,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
-use fs2::FileExt;
+use fs2::{FileExt, lock_contended_error};
 use thiserror::Error;
 
 #[derive(Debug, Error)]
@@ -42,6 +42,7 @@ impl FakeStore {
         let store = Self { root: root.into() };
         fs::create_dir_all(store.root.join("versions"))?;
         fs::create_dir_all(store.root.join("tmp"))?;
+        store.open_lock_file("runtime.lock", true)?;
         Ok(store)
     }
 
@@ -55,12 +56,7 @@ impl FakeStore {
     }
 
     pub fn try_mutation(&self) -> Result<MutationGuard, StoreError> {
-        let file = OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .read(true)
-            .write(true)
-            .open(self.root.join("mutation.lock"))?;
+        let file = self.open_mutation_lock(true)?;
         file.try_lock_exclusive().map_err(lock_error)?;
         Ok(MutationGuard { _file: file })
     }
@@ -82,10 +78,16 @@ impl FakeStore {
             write_synced(&temporary.join("lease.lock"), b"lease\n")?;
             fs::rename(&temporary, &destination)?;
         }
+        let _runtime_guard = self.lock_runtime_view_exclusive()?;
         self.publish_active(version)
     }
 
     pub fn active_version(&self) -> Result<String, StoreError> {
+        let _guard = self.lock_runtime_view()?;
+        self.active_version_unlocked()
+    }
+
+    fn active_version_unlocked(&self) -> Result<String, StoreError> {
         let version = fs::read_to_string(self.root.join("active"))?;
         let version = version.trim().to_owned();
         validate_version(&version)?;
@@ -96,7 +98,8 @@ impl FakeStore {
     }
 
     pub fn lease_active(&self) -> Result<ArtifactLease, StoreError> {
-        let version = self.active_version()?;
+        let _guard = self.lock_runtime_view()?;
+        let version = self.active_version_unlocked()?;
         let file = OpenOptions::new()
             .read(true)
             .write(false)
@@ -110,7 +113,8 @@ impl FakeStore {
 
     pub fn remove_active(&self) -> Result<String, StoreError> {
         let _guard = self.try_mutation()?;
-        let version = self.active_version()?;
+        let _runtime_guard = self.lock_runtime_view_exclusive()?;
+        let version = self.active_version_unlocked()?;
         let directory = self.root.join("versions").join(&version);
         let lease = OpenOptions::new()
             .read(true)
@@ -130,10 +134,42 @@ impl FakeStore {
             .root
             .join("tmp")
             .join(format!("retired-{}-{version}", std::process::id()));
-        fs::rename(&directory, &retired)?;
+        // Windows will not rename a directory containing a byte-range-locked
+        // file. The runtime-view guard still excludes new leases here.
         drop(lease);
+        fs::rename(&directory, &retired)?;
         fs::remove_dir_all(retired)?;
         Ok(version)
+    }
+
+    fn open_mutation_lock(&self, create: bool) -> Result<File, StoreError> {
+        self.open_lock_file("mutation.lock", create)
+    }
+
+    fn open_lock_file(&self, name: &str, create: bool) -> Result<File, StoreError> {
+        let result = OpenOptions::new()
+            .create(create)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(self.root.join(name));
+        match result {
+            Ok(file) => Ok(file),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Err(StoreError::Missing),
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    fn lock_runtime_view(&self) -> Result<MutationGuard, StoreError> {
+        let file = self.open_lock_file("runtime.lock", false)?;
+        FileExt::lock_shared(&file)?;
+        Ok(MutationGuard { _file: file })
+    }
+
+    fn lock_runtime_view_exclusive(&self) -> Result<MutationGuard, StoreError> {
+        let file = self.open_lock_file("runtime.lock", false)?;
+        FileExt::lock_exclusive(&file)?;
+        Ok(MutationGuard { _file: file })
     }
 
     fn publish_active(&self, version: &str) -> Result<(), StoreError> {
@@ -148,10 +184,12 @@ impl FakeStore {
 }
 
 fn lock_error(error: io::Error) -> StoreError {
-    if matches!(
-        error.kind(),
-        io::ErrorKind::WouldBlock | io::ErrorKind::PermissionDenied
-    ) {
+    if error.raw_os_error() == lock_contended_error().raw_os_error()
+        || matches!(
+            error.kind(),
+            io::ErrorKind::WouldBlock | io::ErrorKind::PermissionDenied
+        )
+    {
         StoreError::Busy
     } else {
         StoreError::Io(error)
@@ -179,8 +217,7 @@ fn write_synced(path: &Path, bytes: &[u8]) -> Result<(), StoreError> {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::mpsc::TryRecvError;
 
     use super::*;
 
@@ -199,7 +236,11 @@ mod tests {
             .unwrap();
         assert_eq!(first.version, "v1");
         assert_eq!(second.version, "v1");
-        assert!(matches!(store.remove_active(), Err(StoreError::Busy)));
+        let removal = store.remove_active();
+        assert!(
+            matches!(removal, Err(StoreError::Busy)),
+            "unexpected removal result: {removal:?}"
+        );
         drop((first, second));
         assert_eq!(store.remove_active().unwrap(), "v1");
     }
@@ -221,23 +262,27 @@ mod tests {
         store.install_and_activate("v1", b"one").unwrap();
         store.install_and_activate("v2", b"two").unwrap();
         store.install_and_activate("v1", b"one").unwrap();
-        let running = Arc::new(AtomicBool::new(true));
-        let writer_running = Arc::clone(&running);
+        let (finished_tx, finished_rx) = std::sync::mpsc::channel();
         let writer_store = store.clone();
         let writer = std::thread::spawn(move || {
-            for index in 0..200 {
+            let result = (0..200).try_for_each(|index| {
                 let version = if index % 2 == 0 { "v2" } else { "v1" };
-                writer_store
-                    .install_and_activate(version, version.as_bytes())
-                    .unwrap();
-            }
-            writer_running.store(false, Ordering::Release);
+                writer_store.install_and_activate(version, version.as_bytes())
+            });
+            finished_tx.send(result).unwrap();
         });
-        while running.load(Ordering::Acquire) {
-            assert!(matches!(
-                store.active_version().unwrap().as_str(),
-                "v1" | "v2"
-            ));
+        loop {
+            match finished_rx.try_recv() {
+                Ok(result) => {
+                    result.unwrap();
+                    break;
+                }
+                Err(TryRecvError::Empty) => assert!(matches!(
+                    store.active_version().unwrap().as_str(),
+                    "v1" | "v2"
+                )),
+                Err(TryRecvError::Disconnected) => panic!("activation writer disconnected"),
+            }
         }
         writer.join().unwrap();
     }
