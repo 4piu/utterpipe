@@ -231,7 +231,11 @@ async fn run_delivery(
             || !hello.audio_formats.iter().any(|format| {
                 matches!(
                     format.as_str(),
-                    "audio/pcm;codec=pcm_s16le" | "audio/mpeg" | "audio/ogg;codecs=opus"
+                    "audio/pcm;codec=pcm_s16le"
+                        | "audio/mpeg"
+                        | "audio/ogg;codecs=opus"
+                        | "audio/aac"
+                        | "audio/flac"
                 )
             }))
     {
@@ -242,6 +246,8 @@ async fn run_delivery(
         DeliveryMode::Complete => (
             json!(["complete"]),
             vec![
+                "audio/flac",
+                "audio/aac",
                 "audio/ogg;codecs=opus",
                 "audio/mpeg",
                 "audio/wav;codec=pcm_s16le",
@@ -250,6 +256,8 @@ async fn run_delivery(
         DeliveryMode::Incremental => (
             json!(["incremental"]),
             vec![
+                "audio/flac",
+                "audio/aac",
                 "audio/ogg;codecs=opus",
                 "audio/mpeg",
                 "audio/pcm;codec=pcm_s16le",

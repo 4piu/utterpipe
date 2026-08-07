@@ -389,7 +389,9 @@ Successful result:
     "audio/wav;codec=pcm_s16le",
     "audio/pcm;codec=pcm_s16le",
     "audio/mpeg",
-    "audio/ogg;codecs=opus"
+    "audio/ogg;codecs=opus",
+    "audio/aac",
+    "audio/flac"
   ]
 }
 ```
@@ -420,9 +422,11 @@ Requirements:
   | `audio/pcm;codec=pcm_s16le` | raw interleaved PCM16LE | no | yes | required |
   | `audio/mpeg` | self-describing MP3 stream | yes | yes | omitted |
   | `audio/ogg;codecs=opus` | self-describing Ogg Opus stream | yes | yes | omitted |
+  | `audio/aac` | self-describing AAC stream | yes | yes | omitted |
+  | `audio/flac` | self-describing FLAC stream | yes | yes | omitted |
 
   Unknown strings and unregistered delivery/format pairs are incompatible in
-  protocol v1. AAC and FLAC are intentionally not registered yet.
+  protocol v1.
 - Capability booleans are promises. A method advertised as supported MUST NOT
   later return `method_not_supported` in a valid session.
 - Hello itself is side-effect-free and network-free.
@@ -453,6 +457,8 @@ Request:
     },
     "accepted_delivery_modes": ["incremental", "complete"],
     "accepted_audio_formats": [
+      "audio/flac",
+      "audio/aac",
       "audio/ogg;codecs=opus",
       "audio/mpeg",
       "audio/pcm;codec=pcm_s16le",
@@ -582,10 +588,11 @@ the WAV container MUST:
 - contain finite, internally consistent sizes;
 - fit within the negotiated byte limit.
 
-For `audio/mpeg` or `audio/ogg;codecs=opus`, `sample_rate_hz` and `channels` MUST
-be omitted because the stream is self-describing. The provider relays the
-encoded entity-body bytes without decoding, codec parsing, or rewriting. The
-complete result still uses exactly one audio frame.
+For `audio/mpeg`, `audio/ogg;codecs=opus`, `audio/aac`, or `audio/flac`,
+`sample_rate_hz` and `channels` MUST be omitted because the stream is
+self-describing. The provider relays the encoded entity-body bytes without
+decoding, codec parsing, or rewriting. The complete result still uses exactly
+one audio frame.
 
 The host MUST treat all metadata and payload bytes as untrusted. Its decoder
 performs the one authoritative signature, container, codec, channel, sample
@@ -638,7 +645,8 @@ After the final audio frame, the provider sends the terminal response:
 number of audio frames. Both MUST exactly match what was sent. No audio frame
 may follow the terminal response.
 
-For `audio/mpeg` or `audio/ogg;codecs=opus`, the corresponding begin event is:
+For `audio/mpeg`, `audio/ogg;codecs=opus`, `audio/aac`, or `audio/flac`, the
+corresponding begin event is:
 
 ```json
 {

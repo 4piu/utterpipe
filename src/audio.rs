@@ -6,6 +6,8 @@ pub const PCM_WAVE_FORMAT: &str = "audio/wav;codec=pcm_s16le";
 pub const RAW_PCM_FORMAT: &str = "audio/pcm;codec=pcm_s16le";
 pub const MP3_FORMAT: &str = "audio/mpeg";
 pub const OGG_OPUS_FORMAT: &str = "audio/ogg;codecs=opus";
+pub const AAC_FORMAT: &str = "audio/aac";
+pub const FLAC_FORMAT: &str = "audio/flac";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum RegisteredAudioFormat {
@@ -13,6 +15,8 @@ pub enum RegisteredAudioFormat {
     RawPcm,
     Mp3,
     OggOpus,
+    Aac,
+    Flac,
 }
 
 impl RegisteredAudioFormat {
@@ -22,6 +26,8 @@ impl RegisteredAudioFormat {
             RAW_PCM_FORMAT => Some(Self::RawPcm),
             MP3_FORMAT => Some(Self::Mp3),
             OGG_OPUS_FORMAT => Some(Self::OggOpus),
+            AAC_FORMAT => Some(Self::Aac),
+            FLAC_FORMAT => Some(Self::Flac),
             _ => None,
         }
     }
@@ -226,5 +232,21 @@ mod tests {
         let riff_len = (extended.len() as u32) - 8;
         extended[4..8].copy_from_slice(&riff_len.to_le_bytes());
         assert_eq!(validate_pcm16_wave(&extended), Ok(format));
+    }
+
+    #[test]
+    fn registered_encoded_formats_support_both_delivery_modes() {
+        for (name, expected) in [
+            (MP3_FORMAT, RegisteredAudioFormat::Mp3),
+            (OGG_OPUS_FORMAT, RegisteredAudioFormat::OggOpus),
+            (AAC_FORMAT, RegisteredAudioFormat::Aac),
+            (FLAC_FORMAT, RegisteredAudioFormat::Flac),
+        ] {
+            let format = RegisteredAudioFormat::parse(name);
+            assert_eq!(format, Some(expected));
+            assert!(expected.supports_complete());
+            assert!(expected.supports_incremental());
+            assert!(!expected.requires_sample_metadata());
+        }
     }
 }
