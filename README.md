@@ -35,6 +35,20 @@ supported desktop target together with checksums, corresponding source, and a
 CycloneDX SBOM. Release artifacts are unsigned unless their release notes state
 otherwise.
 
+Install or remove the latest release with the repository scripts:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/4piu/utterpipe/main/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/4piu/utterpipe/main/install.sh | sh -s -- --uninstall
+```
+
+```powershell
+irm https://raw.githubusercontent.com/4piu/utterpipe/main/install.ps1 | iex
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/4piu/utterpipe/main/install.ps1))) -Uninstall
+```
+
+Both installers verify the release checksum before installation.
+
 ## Build and test
 
 Rust 1.88 or newer is required.
