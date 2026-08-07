@@ -201,12 +201,21 @@ fn validate_value_schema(
     match kind {
         "integer" | "number" => validate_number_schema(schema, path)?,
         "string" => {
-            bounded_usize(schema.get("maxLength"), &format!("{path}/maxLength"), 4_096)?;
-            optional_nonnegative(schema.get("minLength"), &format!("{path}/minLength"))?;
+            let maximum =
+                bounded_usize(schema.get("maxLength"), &format!("{path}/maxLength"), 4_096)?;
+            if optional_nonnegative(schema.get("minLength"), &format!("{path}/minLength"))?
+                .is_some_and(|minimum| minimum > maximum)
+            {
+                return Err(SchemaError::at(path, "minLength exceeds maxLength"));
+            }
         }
         "array" => {
-            bounded_usize(schema.get("maxItems"), &format!("{path}/maxItems"), 64)?;
-            optional_nonnegative(schema.get("minItems"), &format!("{path}/minItems"))?;
+            let maximum = bounded_usize(schema.get("maxItems"), &format!("{path}/maxItems"), 64)?;
+            if optional_nonnegative(schema.get("minItems"), &format!("{path}/minItems"))?
+                .is_some_and(|minimum| minimum > maximum)
+            {
+                return Err(SchemaError::at(path, "minItems exceeds maxItems"));
+            }
             if let Some(unique) = schema.get("uniqueItems")
                 && !unique.is_boolean()
             {
@@ -270,15 +279,38 @@ fn validate_number_schema(schema: &Map<String, Value>, path: &str) -> Result<(),
             finite_number(Some(value), &format!("{path}/{name}"))?;
         }
     }
-    let lower = schema
-        .get("minimum")
-        .or_else(|| schema.get("exclusiveMinimum"));
-    let upper = schema
-        .get("maximum")
-        .or_else(|| schema.get("exclusiveMaximum"));
-    let lower = finite_number(lower, &format!("{path}/minimum"))?;
-    let upper = finite_number(upper, &format!("{path}/maximum"))?;
-    if lower > upper {
+    let effective_bound = |inclusive: &str, exclusive: &str, lower: bool| {
+        let mut values = [(inclusive, false), (exclusive, true)]
+            .into_iter()
+            .filter_map(|(name, exclusive)| {
+                schema
+                    .get(name)
+                    .and_then(Value::as_f64)
+                    .map(|number| (number, exclusive))
+            });
+        let first = values.next()?;
+        Some(values.fold(first, |current, candidate| {
+            let candidate_wins = if lower {
+                candidate.0 > current.0
+            } else {
+                candidate.0 < current.0
+            };
+            if candidate_wins {
+                candidate
+            } else if candidate.0 == current.0 {
+                (current.0, current.1 || candidate.1)
+            } else {
+                current
+            }
+        }))
+    };
+    let lower = effective_bound("minimum", "exclusiveMinimum", true).ok_or_else(|| {
+        SchemaError::at(format!("{path}/minimum"), "finite lower bound is required")
+    })?;
+    let upper = effective_bound("maximum", "exclusiveMaximum", false).ok_or_else(|| {
+        SchemaError::at(format!("{path}/maximum"), "finite upper bound is required")
+    })?;
+    if lower.0 > upper.0 || lower.0 == upper.0 && (lower.1 || upper.1) {
         return Err(SchemaError::at(path, "numeric bounds are reversed"));
     }
     if let Some(multiple) = schema.get("multipleOf")
@@ -308,10 +340,13 @@ fn validate_object_schema(
         &format!("{path}/maxProperties"),
         32,
     )?;
-    optional_nonnegative(
+    let minimum = optional_nonnegative(
         schema.get("minProperties"),
         &format!("{path}/minProperties"),
     )?;
+    if minimum.is_some_and(|minimum| minimum > maximum) {
+        return Err(SchemaError::at(path, "minProperties exceeds maxProperties"));
+    }
     let properties = schema
         .get("properties")
         .and_then(Value::as_object)
@@ -700,5 +735,30 @@ mod tests {
             .unwrap_err(),
             vec!["/speed", "/tone"]
         );
+    }
+
+    #[test]
+    fn rejects_unsatisfiable_bounds_and_invalid_annotations() {
+        let mut invalid_lengths = schema();
+        invalid_lengths["properties"]["speed"]["type"] = Value::String("string".into());
+        invalid_lengths["properties"]["speed"]["minLength"] = json!(20);
+        invalid_lengths["properties"]["speed"]["maxLength"] = json!(10);
+        invalid_lengths["properties"]["speed"]
+            .as_object_mut()
+            .unwrap()
+            .remove("minimum");
+        invalid_lengths["properties"]["speed"]
+            .as_object_mut()
+            .unwrap()
+            .remove("maximum");
+        assert!(validate_utterance_schema(&invalid_lengths).is_err());
+
+        let mut invalid_default = schema();
+        invalid_default["properties"]["speed"]["default"] = json!(3.0);
+        assert!(validate_utterance_schema(&invalid_default).is_err());
+
+        let mut empty_numeric_domain = schema();
+        empty_numeric_domain["properties"]["speed"]["exclusiveMinimum"] = json!(2.0);
+        assert!(validate_utterance_schema(&empty_numeric_domain).is_err());
     }
 }
