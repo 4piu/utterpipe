@@ -353,7 +353,7 @@ Request:
     "expected_provider": "pocket-tts",
     "session": "runtime",
     "host": {
-      "name": "agent-speak",
+      "name": "example-host",
       "version": "0.1.0"
     }
   }
@@ -392,7 +392,13 @@ Successful result:
     "audio/ogg;codecs=opus",
     "audio/aac",
     "audio/flac"
-  ]
+  ],
+  "options_schema": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {}
+  }
 }
 ```
 
@@ -430,6 +436,11 @@ Requirements:
 - Capability booleans are promises. A method advertised as supported MUST NOT
   later return `method_not_supported` in a valid session.
 - Hello itself is side-effect-free and network-free.
+- `options_schema` is the optional exact member for a provider's startup-option
+  schema. When present it MUST be a JSON Schema Draft 2020-12 object, no larger
+  than 262,144 encoded bytes, with no remote `$ref`. It describes the option
+  schema version returned by successful initialization. Providers still MUST
+  validate options themselves; hosts need not implement the schema language.
 
 ## 10. Initialization
 
@@ -509,19 +520,42 @@ Requirements:
   the pair it offers; negotiation is not a request for provider-side transcoding
   unless the provider's own specification promises that behavior.
 - A successful initialization MUST return `ready: true` and a positive integer
-  `options_schema_version`. Readiness failures are error responses rather than
-  `ready: false` results.
+  `options_schema_version`. This is the provider-defined version of the option
+  schema used for the initialized session and, when `options_schema` was
+  advertised, MUST identify that schema. Readiness failures are error responses
+  rather than `ready: false` results.
 - Initialization MUST NOT download, update, accept a license, contact a remote
-  service, synthesize, or mutate provider data.
+  service, synthesize, or mutate `data_dir`.
+- A provider specification MAY declare an unavoidable bounded, reconstructible
+  engine cache that initialization materializes below `cache_dir`. The provider
+  MUST publish it atomically and safely for concurrent instances. Other cache
+  mutation belongs to explicit management operations.
 - Runtime initialization MAY load already-installed model data. Missing or
   incompatible assets return `model_missing`, `voice_missing`, or
   `engine_unavailable`, with an actionable but non-secret message.
 - A runtime session MUST treat provider data as read-only after initialization.
 
-The provider MAY expose an option schema as an additional member of the hello
-result. It MUST still validate options itself; hosts are not required to
-implement the schema language. If present, the schema MUST be JSON Schema Draft
-2020-12, no larger than 262,144 encoded bytes, and contain no remote `$ref`.
+Session-specific initialization rules:
+
+| Session or next management method | Initialized model ID | Initialized voice ID | Audio negotiation |
+| --- | --- | --- | --- |
+| `inspect` | no initialization occurs | no initialization occurs | no initialization occurs |
+| `runtime` | required | required | selects the exact pair used for synthesis |
+| `provider.validate` | required | required | compatibility pair only |
+| `catalog.models` | optional | optional | compatibility pair only |
+| `catalog.voices` | optional; method `model_id` is authoritative | optional | compatibility pair only |
+| `prepare.plan` / `prepare.apply` | required | required when the provider prepares a selected voice | compatibility pair only |
+| `remove.plan` / `remove.apply` | optional; method artifact IDs are authoritative | optional | compatibility pair only |
+| `voice.import` | required when embeddings are model-specific | optional; method `requested_id` is authoritative | compatibility pair only |
+
+A host knows the one management operation it is starting and MUST populate the
+selection fields according to this table. A provider MUST accept empty strings
+where the table says optional and MUST NOT reinterpret them as a default
+runtime selection. Management sessions still send both accepted arrays and
+select one advertised registered pair so host/provider compatibility is checked;
+management methods emit no audio and the pair does not alter a later runtime
+session. A host SHOULD offer complete PCM16 WAV in management sessions because
+every conforming provider supports it.
 
 ## 11. Runtime methods
 
@@ -1206,8 +1240,8 @@ The project accepted these implementation defaults on 2026-08-06:
    public release waits for final name clearance.
 2. The protocol, conformance tools, and permissive first-party providers use
    Apache-2.0 unless an engine integration requires another license.
-3. Complete PCM16 WAV delivery is mandatory. Incremental PCM16, complete or
-   incremental MP3, and complete or incremental Ogg Opus are optional negotiated
+3. Complete PCM16 WAV delivery is mandatory. Incremental PCM16 and complete or
+   incremental MP3, Ogg Opus, AAC, and FLAC are optional negotiated
    capabilities in Protocol v1.
 4. The first host defaults to neutral shared per-user provider data roots.
 

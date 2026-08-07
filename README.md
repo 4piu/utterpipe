@@ -8,6 +8,8 @@ stdio pipes; it does not load provider code into a host process.
 This repository contains:
 
 - [Protocol v1](docs/SPEC.md) defines the normative process and wire contract.
+- [Build your first provider](docs/PROVIDER-GUIDE.md) gives the shortest
+  implementation and conformance path.
 - [Provider specification template](docs/PROVIDER-SPEC-TEMPLATE.md) defines the
   decisions every provider repository must make explicitly.
 - the `utterpipe` Rust library, with framing, strict envelopes and shared wire
@@ -18,7 +20,7 @@ This repository contains:
 - `utterpipe-conformance`, a reference host and smoke-conformance command;
 - golden and adversarial wire fixtures plus end-to-end and multi-process tests.
 
-Agent Speak is the first planned host, but the protocol contains no Agent Speak
+Agent Speak is the first implemented host, but the protocol contains no Agent Speak
 configuration, MCP, playback-device, or repository assumptions.
 
 ## Status
@@ -35,15 +37,23 @@ supported desktop target together with checksums, corresponding source, and a
 CycloneDX SBOM. Release artifacts are unsigned unless their release notes state
 otherwise.
 
-Install or remove the latest release with the repository scripts:
+Install the latest release with the repository scripts:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/4piu/utterpipe/main/install.sh | sh
-curl -fsSL https://raw.githubusercontent.com/4piu/utterpipe/main/install.sh | sh -s -- --uninstall
 ```
 
 ```powershell
 irm https://raw.githubusercontent.com/4piu/utterpipe/main/install.ps1 | iex
+```
+
+Remove the executables with:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/4piu/utterpipe/main/install.sh | sh -s -- --uninstall
+```
+
+```powershell
 & ([scriptblock]::Create((irm https://raw.githubusercontent.com/4piu/utterpipe/main/install.ps1))) -Uninstall
 ```
 
@@ -88,9 +98,9 @@ target/debug/utterpipe-conformance \
 
 `complete` is the default because it is mandatory for every v1 provider. Use
 `--delivery incremental` or `both` only when the provider advertises genuine
-incremental output. V1 optionally carries raw PCM16, MP3, or Ogg Opus; encoded
-bytes remain untouched by the provider and are validated and decoded by the
-host. Provider options can be supplied as one startup
+incremental output. V1 optionally carries raw PCM16, MP3, Ogg Opus, AAC, or
+FLAC; encoded bytes remain untouched by the provider and are validated and
+decoded by the host. Provider options can be supplied as one startup
 object with `--options-json '{"sample_rate_hz":24000}'`.
 Providers that require prepared assets can be tested against existing absolute
 roots with `--data-dir /absolute/data --cache-dir /absolute/cache`; the runner
@@ -109,7 +119,7 @@ shared runtime leases, and cross-process mutation exclusion.
   writes;
 - `json` and `message`: recursive duplicate-key rejection, strict envelopes,
   extensible typed protocol objects, and stable error codes;
-- `audio` and `client`: registered PCM/WAV/MP3/Ogg Opus formats, defensive
+- `audio` and `client`: registered PCM/WAV/MP3/Ogg Opus/AAC/FLAC formats, defensive
   transport checks, and complete/incremental host sequencing;
 - `fake`: responsive provider state machine with deterministic synthesis;
 - `store`: example interprocess mutation locks, immutable versions, atomic

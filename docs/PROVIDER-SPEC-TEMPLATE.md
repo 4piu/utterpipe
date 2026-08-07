@@ -7,7 +7,8 @@ Provider version: `<initial SemVer>`
 UtterPipe protocol majors: `1`
 
 This document is normative for one provider implementation. It supplements the
-[UtterPipe protocol](SPEC.md) without changing that contract. Copy it into the
+[UtterPipe protocol](https://github.com/4piu/utterpipe/blob/main/docs/SPEC.md)
+without changing that contract. Copy it into the
 provider's own repository before implementation and remove all instructional
 text and unused sections.
 
@@ -72,9 +73,14 @@ advertise a capability that is planned but absent.
 
 ```json
 {
-  "slug": "<slug>",
-  "name": "<display name>",
-  "vendor": "<vendor>",
+  "protocol": "utterpipe.tts",
+  "version": 1,
+  "provider": {
+    "slug": "<slug>",
+    "name": "<display name>",
+    "vendor": "<vendor>",
+    "version": "<provider SemVer>"
+  },
   "capabilities": {
     "synthesis": true,
     "cancellation": false,
@@ -90,10 +96,10 @@ advertise a capability that is planned but absent.
 ```
 
 Every provider supports complete PCM16 WAV. It may additionally advertise raw
-PCM16, MP3, and/or Ogg Opus using only the delivery/format pairs registered by
-the protocol. Add `incremental` only when bytes genuinely become available
-before synthesis finishes. Do not use transport chunking after full generation
-to claim incremental delivery.
+PCM16, MP3, Ogg Opus, AAC, and/or FLAC using only the delivery/format pairs
+registered by the protocol. Add `incremental` only when bytes genuinely become
+available before synthesis finishes. Do not use transport chunking after full
+generation to claim incremental delivery.
 
 ## 7. Provider options
 
