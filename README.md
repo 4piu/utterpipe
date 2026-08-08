@@ -50,8 +50,9 @@ runtime dependency.
 
 Tagged releases package `utterpipe-conformance` and
 `utterpipe-fake` for each supported desktop target together with checksums,
-corresponding source, and a CycloneDX SBOM. Release artifacts are unsigned
-unless their release notes state otherwise.
+corresponding source, and a CycloneDX SBOM. See the
+[third-party notices](THIRD_PARTY_NOTICES.md) and exact
+[release-integrity status](docs/release-integrity.md).
 
 Install the latest release with the repository scripts:
 
