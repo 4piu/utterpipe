@@ -18,11 +18,11 @@ A minimal provider handles, in order:
 
 1. `protocol.hello` — negotiate protocol major 1 and
    `utterpipe.utterance-options/1`;
-2. `session.initialize` — validate complete `provider_options`, limits, and an
-   ordered list of exact audio delivery pairs;
+2. `session.initialize` — validate complete `provider_options`, limits, and
+   resolve an ordered set of exact audio delivery pairs;
 3. `runtime.health` — report local readiness without network access or speech;
-4. `synthesis.start` — validate text and `utterance_options`, then produce one
-   bounded result;
+4. `synthesis.start` — validate the host-selected audio delivery, text, and
+   `utterance_options`, then produce one bounded result;
 5. `session.shutdown` — release resources and exit cleanly.
 
 Keep the protocol reader responsive while engine work runs elsewhere. Return
@@ -37,8 +37,9 @@ relay that format without decoding it. Add incremental delivery only when bytes
 become available before synthesis finishes; chunking a completed result is not
 incremental generation.
 
-The host offers only pairs it consumes. Provider options may influence an
-engine-native format but never change the selected UtterPipe wire pair.
+The host offers only pairs it consumes. Initialization returns the available
+subset without selecting one. Every synthesis request names one exact returned
+pair, which the provider must honor without substitution.
 
 ## 4. Separate fixed and utterance options
 
@@ -60,8 +61,8 @@ request override.
 
 Catalogs are generic provider-declared collections. A provider may name them
 `models` or `voices`, but those names have no special wire behavior. Catalog
-items use opaque IDs and propose constrained provider-options patches that a
-host shows before user-confirmed persistence.
+items use opaque IDs and propose separately constrained provider-options and
+utterance-options patches that a host shows before user-confirmed persistence.
 
 Preparation and removal use same-process plan/apply pairs. Asset import uses a
 strictly read-only, user-approved source. Advertise `catalog`, `prepare`,

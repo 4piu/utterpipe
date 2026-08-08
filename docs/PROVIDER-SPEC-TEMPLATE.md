@@ -114,14 +114,16 @@ and interaction with fixed values. Include the exact empty or populated schema
 and canonical digest returned by initialization. A supplied top-level value
 atomically replaces that option for one request and never persists. If sample
 rate is configurable, report the actual result rate and describe resampling
-ownership. No option changes the negotiated wire delivery pair.
+ownership. No option changes the exact wire delivery selected by the host for a
+synthesis request.
 
 ## 8. Catalog and provider-option mapping
 
 Define every optional generic catalog, stable item and artifact IDs, display
 kind, status mapping, pagination, refresh behavior, sizes, languages, sources,
-checksums, license/provenance, and constrained provider-options patch. A catalog
-may be named `models` or `voices`, but those names have no special wire meaning.
+checksums, license/provenance, and separately constrained fixed-provider and
+utterance-options patches. A catalog may be named `models` or `voices`, but
+those names have no special wire meaning.
 State what partial provider configuration establishes its context and how a host
 uses a proposed patch without understanding engine-specific keys.
 

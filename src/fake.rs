@@ -50,7 +50,6 @@ struct FakeOptions {
     samples_per_frame: u32,
     fail_after_frames: Option<u32>,
     management_delay_ms: u64,
-    tone: String,
 }
 
 impl Default for FakeOptions {
@@ -64,7 +63,6 @@ impl Default for FakeOptions {
             samples_per_frame: 240,
             fail_after_frames: None,
             management_delay_ms: 25,
-            tone: "neutral".into(),
         }
     }
 }
@@ -90,7 +88,6 @@ impl FakeOptions {
             || self
                 .fail_after_frames
                 .is_some_and(|frame| frame == 0 || frame > self.frames)
-            || !matches!(self.tone.as_str(), "neutral" | "bright")
         {
             return Err(ProtocolError::new(
                 ErrorCode::INVALID_PROVIDER_OPTIONS,
@@ -103,7 +100,7 @@ impl FakeOptions {
 
 #[derive(Debug)]
 struct RuntimeConfig {
-    delivery: AudioDelivery,
+    audio_deliveries: Vec<AudioDelivery>,
     options: FakeOptions,
     max_text_code_points: u64,
     max_audio_bytes: u32,
@@ -441,7 +438,8 @@ fn hello(state: &mut State, request: Request) -> Result<Action, FakeProviderErro
             name: "Voices".into(),
             description: "Deterministic fake voice renderings.".into(),
             item_kind: "voice".into(),
-            patchable_options: vec!["tone".into()],
+            patchable_provider_options: vec![],
+            patchable_utterance_options: vec!["tone".into()],
         }],
         import_kinds: vec![],
     };
@@ -507,12 +505,13 @@ fn initialize_runtime(state: &mut State, request: Request) -> Result<Action, Fak
         ));
     }
     let supported = supported_audio_deliveries();
-    let Some(delivery) = params
+    let audio_deliveries: Vec<_> = params
         .accepted_audio_deliveries
         .iter()
-        .find(|candidate| supported.contains(candidate))
+        .filter(|candidate| supported.contains(candidate))
         .cloned()
-    else {
+        .collect();
+    if audio_deliveries.is_empty() {
         return Action::response(Response::error(
             request.id,
             ProtocolError::new(
@@ -520,13 +519,13 @@ fn initialize_runtime(state: &mut State, request: Request) -> Result<Action, Fak
                 "no compatible audio delivery was offered",
             ),
         ));
-    };
+    }
     let schema = utterance_options_schema();
     let digest = utterance_schema_digest(&schema).expect("static fake schema is valid");
     state.initialized = true;
     state.data_dir = Some(params.data_dir);
     state.runtime = Some(RuntimeConfig {
-        delivery: delivery.clone(),
+        audio_deliveries: audio_deliveries.clone(),
         options,
         max_text_code_points: params.limits.max_text_code_points,
         max_audio_bytes: params.limits.max_audio_bytes,
@@ -535,7 +534,7 @@ fn initialize_runtime(state: &mut State, request: Request) -> Result<Action, Fak
         request.id,
         RuntimeInitializeResult {
             ready: true,
-            audio_delivery: delivery,
+            audio_deliveries,
             utterance_options_schema: schema,
             utterance_options_schema_digest: digest,
         },
@@ -593,6 +592,15 @@ fn handle_runtime(
                 Err(error) => return Action::response(Response::error(request.id, error)),
             };
             let runtime = state.runtime.as_ref().expect("runtime initialized");
+            if !runtime.audio_deliveries.contains(&params.audio_delivery) {
+                return Action::response(Response::error(
+                    request.id,
+                    ProtocolError::new(
+                        ErrorCode::UNSUPPORTED_AUDIO_DELIVERY,
+                        "requested audio delivery is unavailable in this runtime",
+                    ),
+                ));
+            }
             if let Err(paths) =
                 validate_utterance_options(&utterance_options_schema(), &params.utterance_options)
             {
@@ -623,7 +631,7 @@ fn handle_runtime(
                 * u64::from(runtime.options.channels)
                 * 2;
             let projected = projected_pcm
-                + if runtime.delivery.mode == DeliveryMode::Complete {
+                + if params.audio_delivery.mode == DeliveryMode::Complete {
                     44
                 } else {
                     0
@@ -638,15 +646,20 @@ fn handle_runtime(
                 ));
             }
             let (cancel_tx, cancel_rx) = watch::channel(false);
-            let mut options = runtime.options.clone();
-            if let Some(tone) = params.utterance_options.get("tone").and_then(Value::as_str) {
-                options.tone = tone.into();
-            }
+            let options = runtime.options.clone();
+            let tone = params
+                .utterance_options
+                .get("tone")
+                .and_then(Value::as_str)
+                .unwrap_or("neutral")
+                .to_owned();
             let id = request.id;
+            let delivery = params.audio_delivery.mode;
             let task = tokio::spawn(synthesize(
                 id.clone(),
-                runtime.delivery.mode,
+                delivery,
                 options,
+                tone,
                 params.text,
                 cancel_rx,
                 operation_tx,
@@ -908,6 +921,7 @@ async fn synthesize(
     id: String,
     delivery: DeliveryMode,
     options: FakeOptions,
+    tone: String,
     text: String,
     mut cancel: watch::Receiver<bool>,
     sender: mpsc::Sender<OperationOutput>,
@@ -923,7 +937,7 @@ async fn synthesize(
     let seed = text
         .chars()
         .fold(0_u16, |sum, value| sum.wrapping_add(value as u16))
-        .wrapping_add(if options.tone == "bright" { 10_000 } else { 0 });
+        .wrapping_add(if tone == "bright" { 10_000 } else { 0 });
     let chunks: Vec<Vec<u8>> = (0..options.frames)
         .map(|frame| {
             deterministic_pcm(
@@ -1206,8 +1220,7 @@ fn provider_options_schema() -> Value {
             "frames":{"type":"integer","minimum":1,"maximum":1000,"default":4},
             "samples_per_frame":{"type":"integer","minimum":1,"maximum":48000,"default":240},
             "fail_after_frames":{"type":["integer","null"],"minimum":1},
-            "management_delay_ms":{"type":"integer","minimum":0,"maximum":5000,"default":25},
-            "tone":{"type":"string","enum":["neutral","bright"],"default":"neutral"}
+            "management_delay_ms":{"type":"integer","minimum":0,"maximum":5000,"default":25}
         }
     })
 }
@@ -1226,7 +1239,7 @@ fn utterance_options_schema() -> Value {
                 "title":"Voice tone",
                 "description":"Selects the deterministic waveform rendering.",
                 "x-utterpipe":{
-                    "default_behavior":"Omission uses the configured tone.",
+                    "default_behavior":"Omission uses the provider's neutral tone.",
                     "use_when":"Use when a neutral or bright rendering is wanted.",
                     "omit_when":"Omit when the configured tone is suitable.",
                     "effects":["The option changes the deterministic sample values."]
@@ -1241,7 +1254,8 @@ fn catalog_item(id: &str, name: &str) -> Value {
         "id":id,"name":name,"description":format!("{name} deterministic rendering."),
         "status":"embedded",
         "languages":["und"],
-        "provider_options_patch":{"tone":id},
+        "provider_options_patch":{},
+        "utterance_options_patch":{"tone":id},
         "artifacts":[],
         "license":{"id":"Apache-2.0","url":"https://www.apache.org/licenses/LICENSE-2.0","requires_acceptance":false}
     })

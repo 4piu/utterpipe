@@ -358,8 +358,11 @@ least one import-kind descriptor.
 
 ### 8.2 Registered audio deliveries
 
-Each `audio_deliveries` member is one exact supported pair. Independent mode and
-format lists are forbidden because they imply unsupported Cartesian products.
+Each `audio_deliveries` member is one exact pair the provider can potentially
+produce. Runtime initialization resolves the subset available with the supplied
+fixed options, and every synthesis request selects one member of that subset.
+Independent mode and format lists are forbidden because they imply unsupported
+Cartesian products.
 
 | Format | Payload | Complete | Incremental | Sample metadata |
 | --- | --- | --- | --- | --- |
@@ -479,10 +482,7 @@ changing caller authority.
 {
   "data_dir":"/absolute/provider/data",
   "cache_dir":"/absolute/provider/cache",
-  "provider_options":{
-    "model":"gpt-4o-mini-tts",
-    "voice":"coral"
-  },
+  "provider_options":{"model":"gpt-4o-mini-tts"},
   "limits":{
     "max_text_code_points":500,
     "max_audio_bytes":268435456,
@@ -500,7 +500,10 @@ Success:
 ```json
 {
   "ready":true,
-  "audio_delivery":{"mode":"incremental","format":"audio/mpeg"},
+  "audio_deliveries":[
+    {"mode":"incremental","format":"audio/mpeg"},
+    {"mode":"complete","format":"audio/mpeg"}
+  ],
   "utterance_options_schema":{
     "$schema":"https://json-schema.org/draft/2020-12/schema",
     "type":"object",
@@ -516,11 +519,13 @@ Runtime requirements:
 
 - `provider_options` is valid against the complete provider schema; unknown or
   invalid values return `invalid_provider_options`;
-- there is no separate model, voice, or selection object;
-- the accepted delivery list is ordered by host preference and contains unique
-  pairs advertised by the provider;
-- the provider selects the first pair it supports and returns that exact pair;
-- provider options cannot change the selected wire pair;
+- there is no universal model or voice selection object;
+- the accepted delivery list is ordered by host policy and contains unique
+  pairs advertised by the provider that the host can consume;
+- the provider returns every currently available member as a nonempty,
+  order-preserving subset and does not select one for the session;
+- fixed options may make a potentially supported pair unavailable but cannot
+  add an unadvertised pair;
 - the resolved utterance schema depends only on provider code and initialized
   local configuration, not a network response;
 - readiness failures are errors, never `ready:false`.
@@ -568,31 +573,38 @@ Health is local, read-only, network-free, and does not synthesize.
 ```json
 {
   "text":"The build is complete.",
+  "audio_delivery":{"mode":"incremental","format":"audio/ogg;codecs=opus"},
   "utterance_options":{"speed":1.15}
 }
 ```
 
-`text` is plain UTF-8. `utterance_options` is optional; omission equals `{}`.
+`text` is plain UTF-8. `audio_delivery` is required and exactly equals one
+member returned by runtime initialization. The downstream host chooses it for
+this request; the provider honors that pair or returns
+`unsupported_audio_delivery` before inference, network access, billing, or
+audio. Substitution is forbidden. `utterance_options` is optional; omission
+equals `{}`.
 Its encoded object is at most 65,536 bytes, nesting depth 6, and at most 64
 top-level members. The provider validates it against the resolved schema before
 starting inference, making a network request, incurring a billable action, or
 emitting audio. Failure returns `invalid_utterance_options` with optional
 redacted JSON-pointer paths.
 
-For each top-level option:
+For each top-level utterance option:
 
-- omission uses the initialized provider value or provider default;
+- omission uses the provider's documented engine default;
 - presence atomically replaces that one option for this request;
 - nested values are not recursively merged;
 - null is invalid under schema profile 1;
 - a request never changes a later request or persistent state.
 
-If a name appears in both fixed and utterance schemas, it has the same type,
-unit, and meaning. Options requiring reinitialization appear only in the fixed
-schema. A resource selector exposed per utterance is a closed enum of resources
-already ready for use. Utterance options never change endpoint, credentials,
-headers, proxy/TLS policy, filesystem authority, wire audio pair, installation,
-download, removal, or license state.
+Top-level names in the fixed and resolved utterance schemas are disjoint.
+Options requiring reinitialization appear only in the fixed schema. A host may
+store user-owned utterance defaults and send them on every request; that does
+not turn them into initialized provider state. A resource selector exposed per
+utterance identifies a resource already ready for use. Utterance options never
+change endpoint, credentials, headers, proxy/TLS policy, filesystem authority,
+wire audio pair, installation, download, removal, or license state.
 
 Only one synthesis is outstanding. Another receives `busy`.
 
@@ -614,7 +626,7 @@ response immediately followed by exactly one audio frame:
 }
 ```
 
-The format equals the negotiated pair. For PCM WAV, sample rate and channels are
+The format equals the pair requested by the host. For PCM WAV, sample rate and channels are
 required; the container is internally consistent PCM16 RIFF/WAVE, one or two
 channels, 8,000–96,000 Hz. For encoded formats, sample rate and channels are
 omitted and the provider relays the encoded stream without decoding or rewriting.
@@ -718,14 +730,16 @@ Hello contains at most 32 provider-declared catalogs:
   "name":"Voices",
   "description":"Voices usable by the configured engine context.",
   "item_kind":"voice",
-  "patchable_options":["voice"]
+  "patchable_provider_options":[],
+  "patchable_utterance_options":["voice"]
 }
 ```
 
 Catalog IDs and `item_kind` match `[a-z][a-z0-9_-]{0,63}`. Names are at most 80
-code points and descriptions at most 512. `patchable_options` contains unique
-top-level provider-option names. A catalog may be named `models` or `voices`,
-but these have no privileged wire meaning.
+code points and descriptions at most 512. The two patchable-option lists contain
+unique top-level names from their corresponding schemas and are disjoint. A
+catalog may be named `models` or `voices`, but these have no privileged wire
+meaning. Both lists are present even when empty.
 
 ### 14.3 `catalog.items`
 
@@ -758,7 +772,8 @@ Result:
     "description":"Balanced general-purpose voice.",
     "status":"remote",
     "languages":["en"],
-    "provider_options_patch":{"voice":"coral"},
+    "provider_options_patch":{},
+    "utterance_options_patch":{"voice":"coral"},
     "artifacts":[],
     "license":{
       "id":"service-terms",
@@ -774,16 +789,18 @@ Item IDs are opaque provider-owned strings of 1–128 bytes. Status is `embedded
 languages, sizes, license, and artifacts are optional bounded display metadata.
 Catalog text is for human UI and is never copied into an agent tool schema.
 
-`provider_options_patch` is an RFC 7396 JSON Merge Patch applied to the current
-provider-options object. Its root is an object and its top-level keys are a
-subset of the catalog descriptor's `patchable_options`. It contains no secret,
-endpoint, headers, proxy/TLS policy, or filesystem path. A host may show the
-exact resulting configuration diff but never applies or persists it without
-explicit user confirmation. Null values and deletion operations are forbidden.
-The patch is valid only for the exact provider-options object used to initialize
-that live management session; if local configuration changed, the host discards
-the patch and requests a new catalog page. The host need not understand the
-patched key's engine meaning.
+`provider_options_patch` and `utterance_options_patch` are RFC 7396 JSON Merge
+Patches applied to the corresponding host configuration objects. Their roots
+are objects and top-level keys are subsets of the catalog descriptor's
+`patchable_provider_options` and `patchable_utterance_options`, respectively.
+Both patch objects are present even when empty.
+The fixed patch contains no secret, endpoint, headers, proxy/TLS policy, or
+filesystem path. A host may show the exact resulting configuration diff but
+never applies or persists either patch without explicit user confirmation.
+Null values and deletion operations are forbidden. Patches are valid only for
+the exact configuration used to initialize that live management session; if
+local configuration changed, the host discards them and requests a new catalog
+page. The host need not understand a patched key's engine meaning.
 
 ## 15. Mutating management
 
@@ -871,7 +888,8 @@ Hello declares at most 16 import kinds:
   "name":"Voice reference",
   "media_types":["audio/wav"],
   "max_source_bytes":268435456,
-  "patchable_options":["voice"]
+  "patchable_provider_options":["voice"],
+  "patchable_utterance_options":[]
 }
 ```
 
@@ -939,6 +957,7 @@ Errors contain stable `code`, concise `message`, and an optional bounded
 | `invalid_provider_options` | Fixed options are unknown or invalid |
 | `incomplete_provider_options` | Management needs additional fixed options |
 | `invalid_utterance_options` | Per-request options do not match the resolved schema |
+| `unsupported_audio_delivery` | Requested delivery was not resolved at initialization |
 | `invalid_text` | Text cannot be accepted safely |
 | `busy` | This process already has active work |
 | `resource_busy` | Shared provider data or an artifact is locked/leased |
@@ -1011,8 +1030,8 @@ members as section 6 defines. Existing required fields, state transitions,
 schema profile rules, ordering, framing, and semantics do not change. An
 incompatible change requires a new protocol major or schema-profile identifier.
 
-Protocol v1 has no universal selection, `model_id`, `voice_id`, separate
-delivery/format lists, or `options_schema_version` fields.
+Protocol v1 has no universal model or voice selection, `model_id`, `voice_id`,
+separate delivery/format lists, or `options_schema_version` fields.
 
 ## 20. Host-neutral options and Agent Speak policy
 
@@ -1047,7 +1066,8 @@ A conforming provider passes tests for:
   empty schema, configuration-dependent resolution, and session immutability;
 - unknown/invalid provider and utterance options, atomic replacement, omitted
   defaults, no persistence, and validation before side effects;
-- exact delivery-pair negotiation and every advertised pair;
+- resolved delivery-set negotiation, per-request exact selection, rejection of
+  omitted/unavailable selections, and every advertised pair;
 - complete/incremental ordering, counts, pre-allocation limits, backpressure,
   partial failure, and format metadata;
 - repeated sequential synthesis, one-active enforcement, duplicate IDs, error
@@ -1068,7 +1088,8 @@ A conforming host passes tests for:
 - mixed known/unknown optional extensions and exact state/error handling;
 - schema-profile and digest verification, allowlist projection, nested MCP
   namespace, and restart mismatch failure;
-- exact delivery-pair intersection and actual result-format equality;
+- exact delivery-set intersection, per-request selection, and actual
+  result-format equality;
 - missing, extra, truncated, oversized, or interleaved audio;
 - raw PCM alignment and actual decoder validation for every encoded format the
   host advertises, including malformed/truncated input and decoded limits;
@@ -1085,16 +1106,17 @@ The protocol design accepts these decisions:
 
 1. The provider executable remains a self-contained, independently installed
    `utterpipe-*` program discovered and managed by host policy.
-2. Model, voice, speed, pitch, credentials, endpoints, and similar concepts are
-   provider options, never universal selection fields.
+2. Engine-specific settings live in exactly one provider-declared lifecycle:
+   fixed `provider_options` for reusable initialized state or per-request
+   `utterance_options` for inexpensive variation.
 3. Per-utterance controls use a provider-owned resolved schema and host-neutral
    `utterance_options`; Agent Speak layers a simple name allowlist on top.
 4. Complete and incremental describe availability timing. Buffering is allowed
    in either mode, and chunking a completed result does not claim incremental
    generation.
 5. Providers may relay compressed audio; no codec is universally mandatory.
-   The downstream host chooses only formats it decodes and owns authoritative
-   decoding validation.
+   The downstream host selects an exact decodable delivery on every synthesis
+   request and owns authoritative decoding validation.
 6. Catalogs and artifacts are generic provider-declared resources with opaque
    IDs and user-confirmed configuration patches.
 7. Protocol major 1 uses UTP1 framing and keeps product versions independent of

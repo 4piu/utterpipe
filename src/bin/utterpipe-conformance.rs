@@ -256,9 +256,15 @@ async fn run_delivery(
         .await?;
     let initialized = result_as::<RuntimeInitializeResult>(provider.response("init").await?)?;
     if !initialized.ready
-        || initialized.audio_delivery.mode != delivery
-        || !offers.contains(&initialized.audio_delivery)
-        || !hello.audio_deliveries.contains(&initialized.audio_delivery)
+        || initialized.audio_deliveries.is_empty()
+        || initialized
+            .audio_deliveries
+            .iter()
+            .any(|candidate| candidate.mode != delivery || !offers.contains(candidate))
+        || initialized.audio_deliveries.windows(2).any(|pair| {
+            offers.iter().position(|item| item == &pair[0])
+                >= offers.iter().position(|item| item == &pair[1])
+        })
     {
         return Err("provider returned an invalid initialization result".into());
     }
@@ -266,16 +272,28 @@ async fn run_delivery(
         &initialized.utterance_options_schema,
         &initialized.utterance_options_schema_digest,
     )?;
+    let fixed_names = hello.provider_options_schema["properties"]
+        .as_object()
+        .ok_or("provider options schema omitted properties")?;
+    let utterance_names = initialized.utterance_options_schema["properties"]
+        .as_object()
+        .ok_or("utterance options schema omitted properties")?;
+    if utterance_names
+        .keys()
+        .any(|name| fixed_names.contains_key(name))
+    {
+        return Err("fixed and utterance option schemas overlap at the top level".into());
+    }
 
+    let selected = initialized.audio_deliveries[0].clone();
     provider
         .send(&Request::new(
             "synth",
             "synthesis.start",
-            json!({"text":"UtterPipe conformance.","utterance_options":{}}),
+            json!({"text":"UtterPipe conformance.","audio_delivery":selected,"utterance_options":{}}),
         )?)
         .await?;
-    let mut tracker =
-        SynthesisTracker::new_for_format("synth", 1_048_576, initialized.audio_delivery.format);
+    let mut tracker = SynthesisTracker::new_for_format("synth", 1_048_576, selected.format);
     while !tracker.is_done() {
         let frame = provider.next().await?;
         match frame.kind {

@@ -35,7 +35,7 @@ provide.
 | Feature | V1 mechanism | Notes |
 | --- | --- | --- |
 | More local or remote TTS engines | Provider executable and `provider_options` | Kokoro, Piper, sherpa-onnx, KittenTTS, Chatterbox, Qwen, CosyVoice, and future engines need provider repositories, not core changes |
-| Engine-specific model, voice, language, style, tone, pitch, speed, seed, sampling, threads, GPU, and sample-rate settings | Fixed provider options | The host transports them without assigning meaning |
+| Engine-specific model, voice, language, style, tone, pitch, speed, seed, sampling, threads, GPU, and sample-rate settings | Fixed provider options or per-request utterance options | Each provider assigns one lifecycle according to resource and reinitialization cost |
 | Agent-controlled tone, style, speed, pitch, or a safe model/voice choice | Resolved `utterance_options` schema | Resource choices must be a closed ready-to-use set; Agent Speak applies its separate allowlist |
 | Different controls for different configured models | Schema resolved after runtime initialization | The provider exposes only controls valid for the initialized configuration |
 | Complete and genuinely incremental generation | Exact audio-delivery pairs | Buffering is allowed; post-generation chunking is not incremental generation |
@@ -43,13 +43,13 @@ provide.
 | Additional codecs or containers | Registered audio pair | Adding a pair is a compatible v1 registry/specification update, not a new protocol major |
 | Automatic or remote catalog refresh | `catalog.items` with explicit `refresh:true` | Never happens during unattended runtime initialization |
 | Model, voice, language pack, or other selectable catalogs | Generic provider-declared catalogs | `models` and `voices` are ordinary catalog IDs, not protocol concepts |
-| Selecting a catalog item without host knowledge of option keys | User-confirmed `provider_options_patch` | Patch keys are constrained by the catalog descriptor |
+| Selecting a catalog item without host knowledge of option keys | User-confirmed fixed or utterance option patch | Patch keys and target scopes are constrained by the catalog descriptor |
 | Model/voice download, update, licenses, integrity, and progress | `prepare.plan` / `prepare.apply` | Update is another newly resolved plan; the provider owns acquisition |
 | Removal, purge, and garbage collection | `remove.plan` / `remove.apply` | Internal opportunistic cache cleanup remains provider-only |
 | Voice reference, lexicon, or another file-based import | Generic `asset.import` kind | V1 passes a user-approved read-only path; byte streaming is a separate future item |
 | Shared assets across hosts and parallel provider processes | Neutral data roots, immutable versions, leases, and locks | One provider process still owns one host session |
 | Warm reusable engine instance | Long-lived runtime process | It lives and dies with the host session and handles sequential utterances |
-| Saving, replaying, routing, resampling, or playing generated audio | Host consumes negotiated bytes | The provider never receives an output device or playback gain |
+| Saving, replaying, routing, resampling, or playing generated audio | Host consumes request-selected bytes | The provider never receives an output device or playback gain |
 | Provider-specific API keys or endpoints | Fixed provider options, with secret properties marked `writeOnly` | Secret persistence and references are host policy; values never become utterance options |
 | Explicit offline operation | Provider specification plus network-free lifecycle rules | Runtime may be remote only when the configured provider documents it |
 | Multiple Agent Speak profiles using the same provider | Separate host/provider processes and shared read-only artifacts | No registration database or shared daemon is required |
@@ -163,7 +163,6 @@ into opaque options or private frame conventions.
 | Cross-platform opened-handle transfer | V1 intentionally uses portable stdio and paths | Platform transport extension or V2 capability with fallback |
 | Live provider reconfiguration or schema changes | Initialization occurs exactly once and the resolved utterance schema is immutable | V2 reconfiguration transaction, or restart a v1 process today |
 | Stateful conversation/prosody context changed by each request | V1 utterance options never persist into later requests | V2 explicit context objects with create/reset/expiry semantics |
-| Changing delivery format during one session | One exact pair is selected at initialization | Restart a v1 runtime, or define a V2 per-stream negotiation model |
 | Shared provider daemon with reconnect/multiple unrelated clients | One provider process belongs to one inherited-pipe host session | Separate authenticated daemon protocol; keep a v1 stdio adapter if useful |
 | Remote UtterPipe IPC | V1 has inherited local pipes and no transport authentication | Separate authenticated transport profile or future protocol major |
 | Provider-to-host subrequests, credential refresh, or interactive license prompts | Only the host sends requests; runtime is unattended and non-prompting | Prefer host-managed restart/configuration; otherwise V2 bidirectional RPC |

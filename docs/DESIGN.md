@@ -21,11 +21,17 @@ enabled = true
 backend = "utterpipe-openai-http"
 maximum_characters = 500
 agent_utterance_options = ["instructions", "speed"]
+audio_deliveries = [
+  { mode = "incremental", format = "audio/ogg;codecs=opus" },
+  { mode = "complete", format = "audio/wav;codec=pcm_s16le" },
+]
 
 [tts.provider_options]
 base_url = "https://api.openai.com/v1"
 api_key = "replace-with-service-api-key"
 model = "gpt-4o-mini-tts"
+
+[tts.utterance_options]
 voice = "coral"
 speed = 1.0
 instructions = "Speak clearly."
@@ -33,11 +39,12 @@ instructions = "Speak clearly."
 
 `tts.backend` selects either an internal system backend or an independently
 installed `utterpipe-*` executable.
-`tts.provider_options` is one opaque provider-owned object. Agent Speak
-transports it without assigning semantics to keys such as `model`, `voice`,
-`speed`, `pitch`, `threads`, endpoint, credential, or an engine-native format.
-The UtterPipe delivery mode and wire audio format remain a separate negotiated
-transport contract and cannot be changed by an option. Engines
+`tts.provider_options` and `tts.utterance_options` are opaque provider-owned
+objects. Agent Speak transports them without assigning semantics to keys such
+as `model`, `voice`, `speed`, `pitch`, `threads`, endpoint, or credential; the
+provider assigns each key to exactly one lifecycle. The UtterPipe delivery mode
+and wire audio format remain a separate host-owned transport policy and cannot
+be changed by an engine option. Engines
 that do not have a model, voice, or another concept do not invent placeholder
 values for it.
 
@@ -56,11 +63,12 @@ Provider configuration and per-utterance control are separate trust domains.
 
 Initialization transports `provider_options` and no separate model/voice
 selection object. A synthesis request may transport an `utterance_options`
-object. An omitted key uses the initialized provider default. A supplied
+object. A host may supply configured defaults on every request; an omitted key
+uses the provider's documented engine default. A supplied
 top-level value atomically replaces that option for only the current utterance;
 there is no recursive merge. Null is not a deletion mechanism and is excluded
-from the v1 utterance-option schema profile. A key appearing in both schemas
-must retain the same type, units, and semantics.
+from the v1 utterance-option schema profile. Top-level names in the two schemas
+are disjoint so one setting never has two lifecycle authorities.
 
 Options that require provider reinitialization appear only in the provider
 configuration schema. An empty utterance-options object is always valid.
@@ -110,7 +118,8 @@ At `serve` startup Agent Speak:
    `speak_text.utterance_options` object, avoiding collisions with host-owned
    fields such as `text`, `gain`, and playback routing;
 5. rejects ungranted keys and structurally oversized inputs; and
-6. relays accepted values without interpreting their engine semantics.
+6. overlays accepted values onto configured utterance defaults and relays the
+   result without interpreting its engine semantics.
 
 The provider performs final schema and engine validation. Invalid values fail
 before synthesis with a typed utterance-options error. A successful request
@@ -149,9 +158,10 @@ A provider uses its initialized partial management configuration to determine
 catalog context, preparation targets, and readiness. Catalog descriptors and
 management results contain opaque provider-owned IDs and enough bounded display,
 status, licensing, and JSON Merge Patch metadata for a host to present them
-without knowing the engine's option keys. A patch may touch only top-level keys
-declared by that catalog, never credentials or endpoint/filesystem authority,
-and is never persisted without explicit user confirmation. Pagination and
+without knowing the engine's option keys. A patch may touch only top-level
+fixed or utterance-option keys declared for that scope by the catalog, never
+credentials or endpoint/filesystem authority, and is never persisted without
+explicit user confirmation. Pagination and
 refresh/network behavior are part of the wire contract.
 
 Runtime initialization uses the complete provider-options schema. Management
@@ -165,9 +175,9 @@ Protocol major 1 uses `UTP1` framing. A future multi-version provider selects
 the first offered major it supports.
 
 Hello advertises exact `(delivery_mode, audio_format)` pairs instead of two
-independent lists. Runtime initialization offers an ordered list of exact pairs
-and the provider selects the first supported pair. Every provider supports at
-least one complete pair, but no particular codec is mandatory; this lets a
-compressed-audio relay remain small. Incremental delivery retains its current
-meaning and its one-megabyte frame allocation bound is enforced before reading
-the payload.
+independent lists. Runtime initialization resolves a nonempty, order-preserving
+subset available to both peers, and the host selects one exact member on every
+synthesis request. Every provider supports at least one complete pair, but no
+particular codec is mandatory; this lets a compressed-audio relay remain small.
+Incremental delivery retains its current meaning and its one-megabyte frame
+allocation bound is enforced before reading the payload.

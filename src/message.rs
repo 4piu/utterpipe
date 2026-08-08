@@ -117,6 +117,7 @@ impl ErrorCode {
     pub const INVALID_PROVIDER_OPTIONS: &'static str = "invalid_provider_options";
     pub const INCOMPLETE_PROVIDER_OPTIONS: &'static str = "incomplete_provider_options";
     pub const INVALID_UTTERANCE_OPTIONS: &'static str = "invalid_utterance_options";
+    pub const UNSUPPORTED_AUDIO_DELIVERY: &'static str = "unsupported_audio_delivery";
     pub const INVALID_TEXT: &'static str = "invalid_text";
     pub const BUSY: &'static str = "busy";
     pub const RESOURCE_BUSY: &'static str = "resource_busy";
@@ -316,7 +317,8 @@ pub struct CatalogDescriptor {
     pub name: String,
     pub description: String,
     pub item_kind: String,
-    pub patchable_options: Vec<String>,
+    pub patchable_provider_options: Vec<String>,
+    pub patchable_utterance_options: Vec<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -325,7 +327,8 @@ pub struct ImportKindDescriptor {
     pub name: String,
     pub media_types: Vec<String>,
     pub max_source_bytes: u64,
-    pub patchable_options: Vec<String>,
+    pub patchable_provider_options: Vec<String>,
+    pub patchable_utterance_options: Vec<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
@@ -369,7 +372,7 @@ pub struct ManagementInitializeParams {
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct RuntimeInitializeResult {
     pub ready: bool,
-    pub audio_delivery: AudioDelivery,
+    pub audio_deliveries: Vec<AudioDelivery>,
     pub utterance_options_schema: Value,
     pub utterance_options_schema_digest: String,
 }
@@ -411,6 +414,7 @@ pub struct SynthesisResult {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct SynthesisStartParams {
     pub text: String,
+    pub audio_delivery: AudioDelivery,
     #[serde(default)]
     pub utterance_options: Map<String, Value>,
 }
@@ -479,6 +483,7 @@ pub struct CatalogItem {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub languages: Vec<String>,
     pub provider_options_patch: Map<String, Value>,
+    pub utterance_options_patch: Map<String, Value>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub artifacts: Vec<Value>,
     #[serde(
@@ -627,6 +632,12 @@ pub struct AssetImportResult {
         deserialize_with = "deserialize_non_null_option"
     )]
     pub provider_options_patch: Option<Map<String, Value>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_non_null_option"
+    )]
+    pub utterance_options_patch: Option<Map<String, Value>>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]

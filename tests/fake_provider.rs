@@ -10,7 +10,7 @@ use utterpipe::client::{HostError, SynthesisTracker};
 use utterpipe::framing::{Frame, FrameKind, Limits, read_frame, write_frame};
 use utterpipe::json::parse_object;
 use utterpipe::message::{
-    Capability, CatalogItemsResult, DeliveryMode, ErrorCode, Event, HelloResult,
+    AudioDelivery, Capability, CatalogItemsResult, DeliveryMode, ErrorCode, Event, HelloResult,
     ManagementInitializeResult, RemoveResult, Request, Response, RuntimeInitializeResult,
 };
 use utterpipe::schema::verify_utterance_schema_digest;
@@ -23,6 +23,7 @@ struct Harness {
     input: ChildStdin,
     output: ChildStdout,
     temporary: TempDir,
+    delivery: Option<AudioDelivery>,
 }
 
 impl Harness {
@@ -43,6 +44,7 @@ impl Harness {
             input,
             output,
             temporary: tempfile::tempdir().unwrap(),
+            delivery: None,
         }
     }
 
@@ -114,7 +116,9 @@ impl Harness {
         .await;
         let initialized: RuntimeInitializeResult = success(self.response("init").await);
         assert!(initialized.ready);
-        assert_eq!(initialized.audio_delivery.mode, delivery);
+        assert_eq!(initialized.audio_deliveries.len(), 1);
+        assert_eq!(initialized.audio_deliveries[0].mode, delivery);
+        self.delivery = Some(initialized.audio_deliveries[0].clone());
         verify_utterance_schema_digest(
             &initialized.utterance_options_schema,
             &initialized.utterance_options_schema_digest,
@@ -141,8 +145,16 @@ impl Harness {
     }
 
     async fn synthesize(&mut self, id: &str) -> Result<SynthesisTracker, HostError> {
-        self.send(Request::new(id, "synthesis.start", json!({"text":"hello"})).unwrap())
-            .await;
+        let delivery = self.delivery.clone().expect("runtime initialized");
+        self.send(
+            Request::new(
+                id,
+                "synthesis.start",
+                json!({"text":"hello","audio_delivery":delivery}),
+            )
+            .unwrap(),
+        )
+        .await;
         let mut tracker = SynthesisTracker::new(id, 1_048_576);
         while !tracker.is_done() {
             let frame = self.next().await;
@@ -187,6 +199,17 @@ fn assert_error(response: Response, code: &str) {
     assert_eq!(response.outcome.unwrap_err().code.0, code);
 }
 
+fn delivery(mode: DeliveryMode) -> Value {
+    match mode {
+        DeliveryMode::Complete => {
+            json!({"mode":"complete","format":"audio/wav;codec=pcm_s16le"})
+        }
+        DeliveryMode::Incremental => {
+            json!({"mode":"incremental","format":"audio/pcm;codec=pcm_s16le"})
+        }
+    }
+}
+
 #[tokio::test]
 async fn complete_delivery_is_reusable_and_bounded() {
     let mut host = Harness::spawn().await;
@@ -216,7 +239,14 @@ async fn complete_delivery_is_reusable_and_bounded() {
         .initialize(DeliveryMode::Complete, json!({}), 50)
         .await;
     bounded
-        .send(Request::new("large", "synthesis.start", json!({"text":"hello"})).unwrap())
+        .send(
+            Request::new(
+                "large",
+                "synthesis.start",
+                json!({"text":"hello","audio_delivery":delivery(DeliveryMode::Complete)}),
+            )
+            .unwrap(),
+        )
         .await;
     assert_error(bounded.response("large").await, ErrorCode::OUTPUT_TOO_LARGE);
     bounded.shutdown().await;
@@ -232,8 +262,15 @@ async fn active_provider_reports_busy_and_cancels_promptly() {
         1_048_576,
     )
     .await;
-    host.send(Request::new("speech", "synthesis.start", json!({"text":"long"})).unwrap())
-        .await;
+    host.send(
+        Request::new(
+            "speech",
+            "synthesis.start",
+            json!({"text":"long","audio_delivery":delivery(DeliveryMode::Incremental)}),
+        )
+        .unwrap(),
+    )
+    .await;
     host.send(Request::new("health", "runtime.health", json!({})).unwrap())
         .await;
     assert_error(host.response("health").await, ErrorCode::BUSY);
@@ -263,8 +300,15 @@ async fn shutdown_cancels_active_request_before_acknowledgement() {
         1_048_576,
     )
     .await;
-    host.send(Request::new("speech", "synthesis.start", json!({"text":"long"})).unwrap())
-        .await;
+    host.send(
+        Request::new(
+            "speech",
+            "synthesis.start",
+            json!({"text":"long","audio_delivery":delivery(DeliveryMode::Incremental)}),
+        )
+        .unwrap(),
+    )
+    .await;
     host.send(Request::new("stop", "session.shutdown", json!({})).unwrap())
         .await;
     assert_error(host.response("speech").await, ErrorCode::CANCELLED);
@@ -338,8 +382,15 @@ async fn incremental_partial_failure_is_visible_and_not_retryable() {
         1_048_576,
     )
     .await;
-    host.send(Request::new("speech", "synthesis.start", json!({"text":"partial"})).unwrap())
-        .await;
+    host.send(
+        Request::new(
+            "speech",
+            "synthesis.start",
+            json!({"text":"partial","audio_delivery":delivery(DeliveryMode::Incremental)}),
+        )
+        .unwrap(),
+    )
+    .await;
     let mut tracker = SynthesisTracker::new("speech", 1_048_576);
     let begin = host.next().await;
     tracker
@@ -477,7 +528,82 @@ async fn runtime_negotiates_exact_pairs_in_host_preference_order() {
     )
     .await;
     let initialized: RuntimeInitializeResult = success(host.response("preferred").await);
-    assert_eq!(initialized.audio_delivery.mode, DeliveryMode::Incremental);
+    assert_eq!(
+        initialized.audio_deliveries,
+        vec![
+            AudioDelivery {
+                mode: DeliveryMode::Incremental,
+                format: "audio/pcm;codec=pcm_s16le".into(),
+            },
+            AudioDelivery {
+                mode: DeliveryMode::Complete,
+                format: "audio/wav;codec=pcm_s16le".into(),
+            }
+        ]
+    );
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn every_synthesis_selects_one_initialized_delivery_without_substitution() {
+    let mut host = Harness::spawn().await;
+    host.hello("runtime").await;
+    let data_dir = host.temporary.path().join("data");
+    let cache_dir = host.temporary.path().join("cache");
+    host.send(
+        Request::new(
+            "init",
+            "session.initialize",
+            json!({
+                "data_dir":data_dir,"cache_dir":cache_dir,"provider_options":{},
+                "limits":{"max_text_code_points":100,"max_audio_bytes":1048576,"synthesis_timeout_ms":3000},
+                "accepted_audio_deliveries":[
+                    delivery(DeliveryMode::Incremental),
+                    delivery(DeliveryMode::Complete)
+                ]
+            }),
+        )
+        .unwrap(),
+    )
+    .await;
+    let initialized: RuntimeInitializeResult = success(host.response("init").await);
+    assert_eq!(initialized.audio_deliveries.len(), 2);
+
+    host.send(Request::new("missing", "synthesis.start", json!({"text":"hello"})).unwrap())
+        .await;
+    assert_error(host.response("missing").await, ErrorCode::INVALID_MESSAGE);
+
+    host.send(
+        Request::new(
+            "unsupported",
+            "synthesis.start",
+            json!({
+                "text":"hello",
+                "audio_delivery":{"mode":"complete","format":"audio/ogg;codecs=opus"}
+            }),
+        )
+        .unwrap(),
+    )
+    .await;
+    assert_error(
+        host.response("unsupported").await,
+        ErrorCode::UNSUPPORTED_AUDIO_DELIVERY,
+    );
+
+    for (id, selected) in [
+        ("complete", DeliveryMode::Complete),
+        ("incremental", DeliveryMode::Incremental),
+    ] {
+        host.delivery = Some(AudioDelivery {
+            mode: selected,
+            format: match selected {
+                DeliveryMode::Complete => "audio/wav;codec=pcm_s16le",
+                DeliveryMode::Incremental => "audio/pcm;codec=pcm_s16le",
+            }
+            .into(),
+        });
+        assert!(host.synthesize(id).await.unwrap().is_done());
+    }
     host.shutdown().await;
 }
 
@@ -491,7 +617,7 @@ async fn utterance_options_are_validated_and_do_not_persist() {
         Request::new(
             "invalid-tone",
             "synthesis.start",
-            json!({"text":"hello","utterance_options":{"tone":"unknown"}}),
+            json!({"text":"hello","audio_delivery":delivery(DeliveryMode::Complete),"utterance_options":{"tone":"unknown"}}),
         )
         .unwrap(),
     )
@@ -506,7 +632,7 @@ async fn utterance_options_are_validated_and_do_not_persist() {
             Request::new(
                 id,
                 "synthesis.start",
-                json!({"text":"hello","utterance_options":options}),
+                json!({"text":"hello","audio_delivery":delivery(DeliveryMode::Complete),"utterance_options":options}),
             )
             .unwrap(),
         )
@@ -539,7 +665,7 @@ async fn management_catalog_plan_apply_and_remove_have_exact_wrappers() {
     .await;
     let voices: CatalogItemsResult = success(host.response("voices").await);
     assert_eq!(voices.items[0].id, "neutral");
-    assert_eq!(voices.items[1].provider_options_patch["tone"], "bright");
+    assert_eq!(voices.items[1].utterance_options_patch["tone"], "bright");
     host.send(
         Request::new(
             "plan",
@@ -618,7 +744,14 @@ async fn malformed_duplicate_json_and_host_eof_end_the_process() {
         )
         .await;
     active
-        .send(Request::new("speech", "synthesis.start", json!({"text":"long"})).unwrap())
+        .send(
+            Request::new(
+                "speech",
+                "synthesis.start",
+                json!({"text":"long","audio_delivery":delivery(DeliveryMode::Incremental)}),
+            )
+            .unwrap(),
+        )
         .await;
     drop(active.input);
     assert!(

@@ -34,8 +34,9 @@ configuration, MCP, playback-device, or repository assumptions.
 Protocol v1 is implemented by the shared Rust types, deterministic fake
 provider, schema-profile validator, and smoke-conformance runner in this
 repository. Agent Speak and the first-party providers use the same contract.
-Model, voice, and other engine-specific settings remain opaque provider options;
-catalogs and managed assets are generic provider-declared resources.
+Model, voice, and other engine-specific settings remain opaque fixed or
+per-request provider-owned options; catalogs and managed assets are generic
+provider-declared resources.
 
 The specification and permissive first-party code use Apache-2.0; individual
 provider repositories may require different licenses.
