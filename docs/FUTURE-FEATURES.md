@@ -105,11 +105,19 @@ or outside TTS entirely.
 | Voice manifests for APIs without discovery | Provider options or a provider-owned local catalog | A portable upstream catalog API emerges |
 | Retry, connection pooling, upstream idempotency, and resumable downloads | Provider implementation | A host must coordinate retries across provider restarts |
 | Provider-side cost ceiling, organization/project, and endpoint policy | Fixed provider options | Hosts need portable cross-provider budgeting |
-| Direct CLI commands and diagnostic presentation | Provider CLI using shared internals | Machine interoperability is required |
+| Platform-default storage roots and interactive TTY consent for direct provider commands | Provider CLI using shared internals; hosts and the protocol still pass explicit roots and acknowledgements | More than local human CLI convenience is required |
 | Engine-specific download mirrors and offline archives | Prepare/import implementation | Hosts must select mirrors generically |
 | Cache eviction and old-version cleanup | Provider storage policy or explicit removal | Hosts need quota arbitration across providers |
 | Voice preview | Temporary runtime using a user-confirmed catalog patch | A cheaper non-synthesis preview primitive exists across engines |
 | Artifact backup/export | Provider direct CLI | Generic host-managed export would need new external write authority or a non-audio binary transfer contract |
+
+A separate downstream `utterpipe-cli` remains a useful host idea for scripted
+synthesis, saving, playback, catalog inspection, and provider debugging.
+Protocol v1 already supports it. Before creating that tool, extract or design a
+shared generic client so it does not copy Agent Speak's process, framing,
+cancellation, and redaction logic. A first slice should synthesize to a bounded
+file or standard output; platform playback can follow without entering the
+provider contract.
 
 ## 4. Useful candidates for compatible v1 extensions
 
