@@ -9,7 +9,7 @@ use utterpipe::store::FakeStore;
 #[command(
     name = "utterpipe-fake",
     version,
-    about = "Deterministic UtterPipe v1 provider"
+    about = "Deterministic UtterPipe provider (v1, or v2 with --major 2)"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -33,6 +33,9 @@ enum Command {
 struct ProtocolArgs {
     #[arg(long, required = true)]
     stdio: bool,
+    /// Protocol major to speak: 1, or 2 (the SPEC-V2 draft).
+    #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u32).range(1..=2))]
+    major: u32,
 }
 
 #[derive(Args)]
@@ -84,6 +87,13 @@ async fn execute(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
         Command::Protocol(arguments) => {
             if !arguments.stdio {
                 return Err("--stdio is required".into());
+            }
+            if arguments.major == 2 {
+                utterpipe::v2::fake::run(tokio::io::stdin(), tokio::io::stdout()).await?;
+                // Exit now (v1 §16): Tokio's stdin reader is a blocking
+                // thread the runtime would otherwise wait for until the host
+                // closes stdin.
+                std::process::exit(0);
             }
             fake::run(tokio::io::stdin(), tokio::io::stdout()).await?;
         }

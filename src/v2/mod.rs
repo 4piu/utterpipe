@@ -8,3 +8,5 @@
 pub mod framing;
 pub mod message;
 pub mod stream;
+
+pub mod fake;

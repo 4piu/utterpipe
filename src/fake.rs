@@ -26,8 +26,8 @@ use crate::{PROTOCOL_ID, PROTOCOL_MAJOR, UTTERANCE_SCHEMA_PROFILE};
 
 pub const SLUG: &str = "fake";
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
-const WAVE_FORMAT: &str = "audio/wav;codec=pcm_s16le";
-const PCM_FORMAT: &str = "audio/pcm;codec=pcm_s16le";
+pub(crate) const WAVE_FORMAT: &str = "audio/wav;codec=pcm_s16le";
+pub(crate) const PCM_FORMAT: &str = "audio/pcm;codec=pcm_s16le";
 
 #[derive(Debug, thiserror::Error)]
 pub enum FakeProviderError {
@@ -41,15 +41,15 @@ pub enum FakeProviderError {
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(default, deny_unknown_fields)]
-struct FakeOptions {
-    sample_rate_hz: u32,
-    channels: u16,
-    chunk_delay_ms: u64,
-    start_delay_ms: u64,
-    frames: u32,
-    samples_per_frame: u32,
-    fail_after_frames: Option<u32>,
-    management_delay_ms: u64,
+pub(crate) struct FakeOptions {
+    pub(crate) sample_rate_hz: u32,
+    pub(crate) channels: u16,
+    pub(crate) chunk_delay_ms: u64,
+    pub(crate) start_delay_ms: u64,
+    pub(crate) frames: u32,
+    pub(crate) samples_per_frame: u32,
+    pub(crate) fail_after_frames: Option<u32>,
+    pub(crate) management_delay_ms: u64,
 }
 
 impl Default for FakeOptions {
@@ -1067,7 +1067,7 @@ async fn prepare_fake_artifact(
     let _ = sender.send(OperationOutput::Terminal(response)).await;
 }
 
-async fn wait_or_cancel(duration: Duration, cancel: &mut watch::Receiver<bool>) -> bool {
+pub(crate) async fn wait_or_cancel(duration: Duration, cancel: &mut watch::Receiver<bool>) -> bool {
     if *cancel.borrow() {
         return true;
     }
@@ -1105,7 +1105,7 @@ fn cancel_active(state: &mut State) {
     }
 }
 
-fn deterministic_pcm(format: PcmFormat, samples: u32, seed: u16) -> Vec<u8> {
+pub(crate) fn deterministic_pcm(format: PcmFormat, samples: u32, seed: u16) -> Vec<u8> {
     let mut pcm = Vec::with_capacity(samples as usize * usize::from(format.channels) * 2);
     for index in 0..samples {
         let sample = seed.wrapping_add(index as u16).to_le_bytes();
@@ -1116,7 +1116,7 @@ fn deterministic_pcm(format: PcmFormat, samples: u32, seed: u16) -> Vec<u8> {
     pcm
 }
 
-fn require_empty(request: &Request) -> Result<(), ProtocolError> {
+pub(crate) fn require_empty(request: &Request) -> Result<(), ProtocolError> {
     if request.params.is_empty() {
         Ok(())
     } else {
@@ -1127,7 +1127,7 @@ fn require_empty(request: &Request) -> Result<(), ProtocolError> {
     }
 }
 
-fn valid_scope(scope: &str) -> bool {
+pub(crate) fn valid_scope(scope: &str) -> bool {
     matches!(scope, "installed" | "available" | "all")
 }
 
@@ -1138,14 +1138,14 @@ fn has_duplicates(items: &[String]) -> bool {
         .any(|(index, item)| items[..index].contains(item))
 }
 
-fn is_runtime_method(method: &str) -> bool {
+pub(crate) fn is_runtime_method(method: &str) -> bool {
     matches!(
         method,
         "runtime.health" | "synthesis.start" | "synthesis.cancel"
     )
 }
 
-fn is_management_method(method: &str) -> bool {
+pub(crate) fn is_management_method(method: &str) -> bool {
     matches!(
         method,
         "provider.validate"
@@ -1158,7 +1158,7 @@ fn is_management_method(method: &str) -> bool {
     )
 }
 
-fn supported_audio_deliveries() -> Vec<AudioDelivery> {
+pub(crate) fn supported_audio_deliveries() -> Vec<AudioDelivery> {
     vec![
         AudioDelivery {
             mode: DeliveryMode::Complete,
@@ -1171,14 +1171,14 @@ fn supported_audio_deliveries() -> Vec<AudioDelivery> {
     ]
 }
 
-fn has_duplicate_deliveries(deliveries: &[AudioDelivery]) -> bool {
+pub(crate) fn has_duplicate_deliveries(deliveries: &[AudioDelivery]) -> bool {
     deliveries
         .iter()
         .enumerate()
         .any(|(index, delivery)| deliveries[..index].contains(delivery))
 }
 
-fn validate_roots(data_dir: &str, cache_dir: &str) -> Result<(), ProtocolError> {
+pub(crate) fn validate_roots(data_dir: &str, cache_dir: &str) -> Result<(), ProtocolError> {
     let data = Path::new(data_dir);
     let cache = Path::new(cache_dir);
     if !data.is_absolute()
@@ -1196,7 +1196,7 @@ fn validate_roots(data_dir: &str, cache_dir: &str) -> Result<(), ProtocolError> 
     }
 }
 
-fn parse_options(options: Map<String, Value>) -> Result<FakeOptions, ProtocolError> {
+pub(crate) fn parse_options(options: Map<String, Value>) -> Result<FakeOptions, ProtocolError> {
     let options: FakeOptions = serde_json::from_value(Value::Object(options)).map_err(|_| {
         ProtocolError::new(
             ErrorCode::INVALID_PROVIDER_OPTIONS,
@@ -1207,7 +1207,7 @@ fn parse_options(options: Map<String, Value>) -> Result<FakeOptions, ProtocolErr
     Ok(options)
 }
 
-fn provider_options_schema() -> Value {
+pub(crate) fn provider_options_schema() -> Value {
     json!({
         "$schema":"https://json-schema.org/draft/2020-12/schema",
         "type":"object",
@@ -1225,7 +1225,7 @@ fn provider_options_schema() -> Value {
     })
 }
 
-fn utterance_options_schema() -> Value {
+pub(crate) fn utterance_options_schema() -> Value {
     json!({
         "$schema":"https://json-schema.org/draft/2020-12/schema",
         "type":"object",
@@ -1249,7 +1249,7 @@ fn utterance_options_schema() -> Value {
     })
 }
 
-fn catalog_item(id: &str, name: &str) -> Value {
+pub(crate) fn catalog_item(id: &str, name: &str) -> Value {
     json!({
         "id":id,"name":name,"description":format!("{name} deterministic rendering."),
         "status":"embedded",
