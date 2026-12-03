@@ -9,4 +9,5 @@ pub mod framing;
 pub mod message;
 pub mod stream;
 
+pub mod conformance;
 pub mod fake;

@@ -6,7 +6,6 @@ use clap::{Parser, ValueEnum};
 use serde_json::{Value, json};
 use tokio::io::AsyncReadExt;
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
-use utterpipe::UTTERANCE_SCHEMA_PROFILE;
 use utterpipe::audio::RegisteredAudioFormat;
 use utterpipe::client::SynthesisTracker;
 use utterpipe::framing::{Frame, FrameKind, Limits, read_frame, write_frame};
@@ -16,6 +15,7 @@ use utterpipe::message::{
     RuntimeInitializeResult, valid_slug,
 };
 use utterpipe::schema::verify_utterance_schema_digest;
+use utterpipe::{UTTERANCE_SCHEMA_PROFILE, v2};
 
 #[derive(Clone, Copy, Debug, ValueEnum)]
 enum Delivery {
@@ -28,7 +28,7 @@ enum Delivery {
 #[command(
     name = "utterpipe-conformance",
     version,
-    about = "Run UtterPipe v1 smoke conformance"
+    about = "Run UtterPipe smoke conformance (v1, or v2 with --major 2)"
 )]
 struct Cli {
     /// Provider executable to spawn directly.
@@ -50,6 +50,15 @@ struct Cli {
     delivery: Delivery,
     #[arg(long, default_value_t = 5_000)]
     timeout_ms: u64,
+    /// Protocol major to test: 1, or 2 (the SPEC-V2 draft).
+    #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u32).range(1..=2))]
+    major: u32,
+    /// v2: synthesis slots to request (default: the advertised maximum).
+    #[arg(long)]
+    slots: Option<u32>,
+    /// Extra arguments for the provider's `protocol --stdio` command.
+    #[arg(long = "provider-arg", allow_hyphen_values = true)]
+    provider_args: Vec<String>,
 }
 
 #[tokio::main]
@@ -64,6 +73,9 @@ async fn execute(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
     let provider_options: Value = serde_json::from_str(&cli.provider_options_json)?;
     if !provider_options.is_object() {
         return Err("--provider-options-json must contain one JSON object".into());
+    }
+    if cli.major == 2 {
+        return execute_v2(&cli, provider_options).await;
     }
     if matches!(cli.delivery, Delivery::Complete | Delivery::Both) {
         run_delivery(&cli, provider_options.clone(), DeliveryMode::Complete).await?;
@@ -80,16 +92,22 @@ async fn execute(cli: Cli) -> Result<(), Box<dyn std::error::Error>> {
 struct Provider {
     child: Child,
     input: ChildStdin,
-    output: ChildStdout,
+    /// Taken by the v2 checks, which read it on their own task.
+    output: Option<ChildStdout>,
     stderr_task: tokio::task::JoinHandle<Vec<u8>>,
     timeout: Duration,
 }
 
 impl Provider {
-    async fn spawn(path: &PathBuf, timeout: Duration) -> Result<Self, Box<dyn std::error::Error>> {
+    async fn spawn(
+        path: &PathBuf,
+        extra: &[String],
+        timeout: Duration,
+    ) -> Result<Self, Box<dyn std::error::Error>> {
         let mut child = Command::new(path)
             .arg("protocol")
             .arg("--stdio")
+            .args(extra)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -115,7 +133,7 @@ impl Provider {
         Ok(Self {
             child,
             input,
-            output,
+            output: Some(output),
             stderr_task,
             timeout,
         })
@@ -135,9 +153,15 @@ impl Provider {
             max_audio_bytes: 1_048_576,
             ..Limits::default()
         };
-        tokio::time::timeout(self.timeout, read_frame(&mut self.output, limits))
-            .await??
-            .ok_or_else(|| "provider exited before sending a required frame".into())
+        tokio::time::timeout(
+            self.timeout,
+            read_frame(
+                self.output.as_mut().ok_or("provider output was taken")?,
+                limits,
+            ),
+        )
+        .await??
+        .ok_or_else(|| "provider exited before sending a required frame".into())
     }
 
     async fn response(&mut self, id: &str) -> Result<Response, Box<dyn std::error::Error>> {
@@ -160,9 +184,21 @@ impl Provider {
         if !accepted.accepted {
             return Err("shutdown did not return accepted=true".into());
         }
-        drop(self.input);
-        let status = tokio::time::timeout(self.timeout, self.child.wait()).await??;
-        let diagnostics = self.stderr_task.await.unwrap_or_default();
+        self.exit().await
+    }
+
+    /// Closes stdin and waits for a clean exit.
+    async fn exit(self) -> Result<(), Box<dyn std::error::Error>> {
+        let Self {
+            mut child,
+            input,
+            stderr_task,
+            timeout,
+            ..
+        } = self;
+        drop(input);
+        let status = tokio::time::timeout(timeout, child.wait()).await??;
+        let diagnostics = stderr_task.await.unwrap_or_default();
         if !status.success() {
             return Err(format!(
                 "provider exited {status}; diagnostics: {}",
@@ -172,6 +208,66 @@ impl Provider {
         }
         Ok(())
     }
+}
+
+fn roots(
+    cli: &Cli,
+) -> Result<(Option<tempfile::TempDir>, PathBuf, PathBuf), Box<dyn std::error::Error>> {
+    match (cli.data_dir.as_ref(), cli.cache_dir.as_ref()) {
+        (Some(data), Some(cache)) => {
+            if !data.is_absolute() || !cache.is_absolute() {
+                return Err("--data-dir and --cache-dir must be absolute".into());
+            }
+            Ok((None, data.clone(), cache.clone()))
+        }
+        (None, None) => {
+            let temporary = tempfile::tempdir()?;
+            let (data, cache) = (
+                temporary.path().join("data"),
+                temporary.path().join("cache"),
+            );
+            Ok((Some(temporary), data, cache))
+        }
+        _ => Err("--data-dir and --cache-dir must be supplied together".into()),
+    }
+}
+
+async fn execute_v2(cli: &Cli, provider_options: Value) -> Result<(), Box<dyn std::error::Error>> {
+    let modes = match cli.delivery {
+        Delivery::Complete => vec![DeliveryMode::Complete],
+        Delivery::Incremental => vec![DeliveryMode::Incremental],
+        Delivery::Both => vec![DeliveryMode::Complete, DeliveryMode::Incremental],
+    };
+    for mode in modes {
+        let (_temporary, data_dir, cache_dir) = roots(cli)?;
+        let timeout = Duration::from_millis(cli.timeout_ms);
+        let config = v2::conformance::Config {
+            expected_provider: cli.expected_provider.clone(),
+            provider_options: provider_options.clone(),
+            data_dir,
+            cache_dir,
+            delivery: mode,
+            timeout,
+            slots: cli.slots,
+            text: v2::conformance::SHORT_TEXT.into(),
+            long_text: v2::conformance::LONG_TEXT.into(),
+        };
+        let mut provider = Provider::spawn(&cli.provider, &cli.provider_args, timeout).await?;
+        let report = v2::conformance::run(
+            provider.output.take().ok_or("provider output was taken")?,
+            &mut provider.input,
+            &config,
+        )
+        .await
+        .map_err(|error| format!("{mode:?} delivery: {error}"))?;
+        for line in report {
+            println!("{line} ({mode:?})");
+        }
+        provider.exit().await?;
+        println!("PASS {mode:?} delivery: provider exited after shutdown");
+    }
+    println!("UtterPipe v2 smoke conformance passed");
+    Ok(())
 }
 
 async fn run_delivery(
@@ -197,7 +293,7 @@ async fn run_delivery(
         }
         _ => return Err("--data-dir and --cache-dir must be supplied together".into()),
     };
-    let mut provider = Provider::spawn(&cli.provider, timeout).await?;
+    let mut provider = Provider::spawn(&cli.provider, &cli.provider_args, timeout).await?;
 
     provider
         .send(&Request::new(
