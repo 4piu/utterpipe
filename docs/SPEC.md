@@ -44,7 +44,8 @@ Protocol v1 does not define:
 - audio playback, decoding APIs, or output-device selection;
 - a provider registry, package installer, updater, or binary trust system;
 - SSML or a universal model, voice, language, style, or emotion field;
-- concurrent synthesis or audio-frame multiplexing;
+- concurrent synthesis or audio-frame multiplexing (drafted for protocol
+  major 2 in [SPEC-V2.md](SPEC-V2.md));
 - a shared daemon, remote IPC, or native-code sandbox.
 
 The host owns generic policy: text bounds, caller authority, queueing, playback,
