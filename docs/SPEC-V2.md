@@ -1,6 +1,6 @@
 # UtterPipe TTS Provider Protocol v2
 
-Status: draft (2026-12-02), open questions resolved; not implemented
+Status: implemented (2026-12-12)
 Protocol identifier: `utterpipe.tts`
 Protocol major: `2`
 Framing major: `2` (`UTP2`)
@@ -504,23 +504,23 @@ A conforming v2 host passes the applicable v1 host tests, plus:
 - respecting the granted slot count and queueing overflow locally;
 - per-request cancellation with others active.
 
-## 17. Decisions on the draft's open questions
+## 17. Design decisions
 
-1. ~~**Default window.**~~ Decided (2026-12-02): bytes, not time; default
-   262,144 (about 5.5 s of 24 kHz mono PCM16, 1.4 s of 48 kHz stereo PCM16,
-   16 s of 128 kbps MP3, 87 s of 24 kbps Opus); the host sets 65,536–16,777,216
-   per session and may grant any stream more at any time.
-2. ~~**Management slots.**~~ Decided (2026-12-02): negotiated like synthesis
-   (option B). A thread-capable provider can browse a catalog during a
-   download in one process; mutations still serialize through the lock.
-3. ~~**Complete-delivery metadata.**~~ Decided (2026-12-02): the size is
-   announced once, at `stream.open`, for complete delivery only, and checked
-   against the frames at `END`. The terminal response reports the outcome
-   without counts; frame lengths and `END` delimit every stream.
-4. ~~**Slot classes.**~~ Decided (2026-12-02): two classes, `synthesis` and
-   `management`; health, cancellation, shutdown, and stream events stay
-   slot-free so a liveness check is answered when every slot is busy;
-   extension-defined classes follow the three rules in §9.
-5. ~~**Hello framing.**~~ Decided (2026-12-02): the opening exchange is UTP1
-   in every protocol major, now and later (§4.1); a UTP2-first or neutral
-   preamble would make v1 providers fail their first start.
+1. **Default window.** The window is counted in bytes, not time. The default,
+   262,144, is about 5.5 s of 24 kHz mono PCM16, 1.4 s of 48 kHz stereo PCM16,
+   16 s of 128 kbps MP3, or 87 s of 24 kbps Opus. The host sets
+   65,536–16,777,216 per session and may grant any stream more at any time.
+2. **Management slots.** Management slots are negotiated like synthesis slots.
+   A thread-capable provider can browse a catalog during a download in one
+   process; mutations still serialize through the lock.
+3. **Complete-delivery metadata.** The size is announced once, at
+   `stream.open`, for complete delivery only, and checked against the frames
+   at `END`. The terminal response reports the outcome without counts; frame
+   lengths and `END` delimit every stream.
+4. **Slot classes.** There are two classes, `synthesis` and `management`.
+   Health, cancellation, shutdown, and stream events stay slot-free, so a
+   liveness check is answered when every slot is busy. Extension-defined
+   classes follow the three rules in §9.
+5. **Hello framing.** The opening exchange is UTP1 in every protocol major,
+   now and later (§4.1). A UTP2-first or neutral preamble would make v1
+   providers fail their first start.

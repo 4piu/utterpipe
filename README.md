@@ -8,6 +8,8 @@ not load provider code into a host process.
 This repository contains:
 
 - [Protocol v1](docs/SPEC.md) defines the normative process and wire contract.
+- [Protocol v2](docs/SPEC-V2.md) adds concurrent synthesis: several audio
+  streams at once, each with its own flow control.
 - [Protocol design rationale](docs/DESIGN.md) records the settled host/provider
   boundaries behind the contract.
 - [Build your first provider](docs/PROVIDER-GUIDE.md) gives the shortest
@@ -21,9 +23,10 @@ This repository contains:
 - the `utterpipe` Rust library, with framing, strict envelopes and shared wire
   types, PCM16 WAV validation, host synthesis sequencing, and fake-store
   primitives;
-- `utterpipe-fake`, a deterministic complete/incremental provider with no
-  external engine or network dependency;
-- `utterpipe-conformance`, a reference host and smoke-conformance command;
+- `utterpipe-fake`, a deterministic complete/incremental provider for v1 or
+  v2, with no external engine or network dependency;
+- `utterpipe-conformance`, a reference host and smoke-conformance command for
+  v1 or v2;
 - golden and adversarial wire fixtures plus end-to-end and multi-process tests.
 
 Agent Speak is the first implemented host, but the protocol contains no Agent Speak
@@ -31,9 +34,9 @@ configuration, MCP, playback-device, or repository assumptions.
 
 ## Status
 
-Protocol v1 is implemented by the shared Rust types, deterministic fake
-provider, schema-profile validator, and smoke-conformance runner in this
-repository. Agent Speak and the first-party providers use the same contract.
+Protocols v1 and v2 are implemented by the shared Rust types, deterministic
+fake provider, schema-profile validator, and smoke-conformance runner in this
+repository. The first-party providers speak both; Agent Speak speaks v2.
 Model, voice, and other engine-specific settings remain opaque fixed or
 per-request provider-owned options; catalogs and managed assets are generic
 provider-declared resources.
@@ -126,6 +129,21 @@ activation, shared runtime leases, cancellation, malformed control input, and
 adversarial framing. This is a useful baseline, not a certification program or
 a replacement for all cases listed in the protocol conformance section.
 
+Add `--major 2` to test a v2 provider:
+
+```console
+target/debug/utterpipe-conformance \
+  --provider target/debug/utterpipe-fake \
+  --provider-arg=--major --provider-arg=2 \
+  --expected-provider fake \
+  --major 2 \
+  --delivery both
+```
+
+The v2 run requests the provider's advertised maximum of synthesis slots (or
+`--slots N`), then checks concurrent syntheses with flow control, `busy` once
+every slot is taken, cancellation order, and shutdown with work still active.
+
 ## Library map
 
 - `framing`: exact `UTP1` headers, pre-allocation bounds, async exact reads and
@@ -135,6 +153,8 @@ a replacement for all cases listed in the protocol conformance section.
 - `audio` and `client`: registered PCM/WAV/MP3/Ogg Opus/AAC/FLAC formats, defensive
   transport checks, and complete/incremental host sequencing;
 - `fake`: responsive provider state machine with deterministic synthesis;
+- `v2`: `UTP2` framing, stream and credit bookkeeping, the v2 fake provider,
+  and the v2 conformance checks;
 - `store`: example interprocess mutation locks, immutable versions, atomic
   active-version replacement, shared leases, and removal exclusion.
 

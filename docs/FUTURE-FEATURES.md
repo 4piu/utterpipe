@@ -161,7 +161,7 @@ will ignore unknown optional members or decline an unadvertised method/profile.
 These ideas conflict with an explicit v1 invariant. They should not be smuggled
 into opaque options or private frame conventions.
 
-[SPEC-V2.md](SPEC-V2.md) (draft) specifies concurrency and reserves
+[Protocol v2](SPEC-V2.md) specifies concurrency and reserves
 extension names for streaming text input, uploads, several outputs per
 request, context objects, reconfiguration, and provider-to-host requests
 (SPEC-V2 §14).
@@ -169,7 +169,7 @@ request, context objects, reconfiguration, and provider-to-host requests
 | Feature | Conflicting v1 invariant | Likely future boundary |
 | --- | --- | --- |
 | Streaming text/token input while synthesis is active | Only cancellation and shutdown are accepted alongside active work; synthesis text is one bounded request | V2 request-stream protocol with flow control and commit/abort semantics |
-| Concurrent synthesis in one provider process | Audio frames have no stream/request ID and v1 permits one active synthesis | Drafted in [SPEC-V2.md](SPEC-V2.md): UTP2 streams, credit, and negotiated slots |
+| Concurrent synthesis in one provider process | Audio frames have no stream/request ID and v1 permits one active synthesis | Done in [protocol v2](SPEC-V2.md): UTP2 streams, credit, and negotiated slots |
 | Batch synthesis returning several independent audio results | One request maps to one uncorrelated audio stream | V2 correlated outputs, or multiple v1 provider processes today |
 | Multiple audio tracks or stems | One selected format and one sequential stream | V2 track descriptors and correlation |
 | Host-to-provider binary upload for voice cloning, large lexicons, or imports | Audio frames are provider-to-host only; control frames are bounded JSON | V2 bidirectional typed binary streams, or v1 read-only paths today |

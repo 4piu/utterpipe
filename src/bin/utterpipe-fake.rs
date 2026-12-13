@@ -33,7 +33,7 @@ enum Command {
 struct ProtocolArgs {
     #[arg(long, required = true)]
     stdio: bool,
-    /// Protocol major to speak: 1, or 2 (the SPEC-V2 draft).
+    /// Protocol major to speak: 1, or 2.
     #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u32).range(1..=2))]
     major: u32,
 }

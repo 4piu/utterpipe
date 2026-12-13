@@ -50,7 +50,7 @@ struct Cli {
     delivery: Delivery,
     #[arg(long, default_value_t = 5_000)]
     timeout_ms: u64,
-    /// Protocol major to test: 1, or 2 (the SPEC-V2 draft).
+    /// Protocol major to test: 1, or 2.
     #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u32).range(1..=2))]
     major: u32,
     /// v2: synthesis slots to request (default: the advertised maximum).

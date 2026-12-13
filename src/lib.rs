@@ -1,5 +1,5 @@
-//! Protocol primitives and reference tooling for UtterPipe v1, and v2
-//! (draft, [`v2`]).
+//! Protocol primitives and reference tooling for UtterPipe v1 and v2
+//! ([`v2`]).
 
 pub mod audio;
 pub mod client;
